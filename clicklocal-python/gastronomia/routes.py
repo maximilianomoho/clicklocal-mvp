@@ -96,6 +96,67 @@ def _oferta_beneficio_gastronomia(beneficio):
     }
 
 
+def _ofertas_productos_gastronomicos(productos, nombres_comercios):
+    """Prepara ofertas vigentes para las filas públicas de Gastronomía."""
+    servicio = current_app.extensions.get("servicio_beneficios")
+    productos_por_id = {
+        str(producto.get("id")): producto
+        for producto in productos
+        if (
+            producto.get("id")
+            and producto.get("imagen_url")
+            and producto.get("disponible")
+        )
+    }
+    if servicio is None or not productos_por_id:
+        return ()
+
+    objetivos = tuple(
+        ObjetivoBeneficio(TipoObjetivo.GASTRONOMIA_PRODUCTO, producto_id)
+        for producto_id in sorted(productos_por_id)
+    )
+    vigentes = servicio.consultar_vigentes(
+        ConsultaBeneficios(objetivos, datetime.now(timezone.utc))
+    )
+    ofertas = []
+    for beneficio in vigentes:
+        producto = productos_por_id.get(str(beneficio.objetivo.id))
+        if producto is None:
+            continue
+        comercio_id = str(producto.get("comercio_id") or "")
+        if str(beneficio.comercio_id) != comercio_id:
+            continue
+        oferta = _oferta_beneficio_gastronomia(beneficio)
+        oferta.update({
+            "indice_galeria": len(ofertas),
+            "producto": producto,
+            "comercio_nombre": nombres_comercios.get(comercio_id, ""),
+        })
+        ofertas.append(oferta)
+    return tuple(ofertas)
+
+
+def _ofertas_comercios_gastronomicos(comercio_ids, indice_inicial=0):
+    """Recupera beneficios directos de comercios para el modal público."""
+    servicio = current_app.extensions.get("servicio_beneficios")
+    objetivos = tuple(
+        ObjetivoBeneficio(TipoObjetivo.COMERCIO, comercio_id)
+        for comercio_id in sorted(str(item) for item in comercio_ids if item)
+    )
+    if servicio is None or not objetivos:
+        return ()
+
+    vigentes = servicio.consultar_vigentes(
+        ConsultaBeneficios(objetivos, datetime.now(timezone.utc))
+    )
+    ofertas = []
+    for beneficio in vigentes:
+        oferta = _oferta_beneficio_gastronomia(beneficio)
+        oferta["indice_galeria"] = indice_inicial + len(ofertas)
+        ofertas.append(oferta)
+    return tuple(ofertas)
+
+
 def _limite_productos_gastronomia_alcanzado(cantidad_activos):
     return cantidad_activos >= LIMITE_PRODUCTOS_ACTIVOS_GASTRONOMIA
 
@@ -637,36 +698,46 @@ def inicio():
 
     promos_gastronomicas = promos_gastronomicas[:12]
 
+    ofertas_beneficios_productos = ()
     ofertas_beneficios_galeria = ()
     try:
-        servicio = current_app.extensions.get("servicio_beneficios")
-        ids_productos = {str(item.get("id")) for item in productos if item.get("id")}
-        objetivos = tuple(
-            [ObjetivoBeneficio(TipoObjetivo.COMERCIO, item) for item in sorted(comercio_ids)]
-            + [ObjetivoBeneficio(TipoObjetivo.GASTRONOMIA_PRODUCTO, item) for item in sorted(ids_productos)]
+        ofertas_beneficios_productos = _ofertas_productos_gastronomicos(
+            productos,
+            nombre_comercio_por_id,
         )
-        vigentes = servicio.consultar_vigentes(
-            ConsultaBeneficios(objetivos, datetime.now(timezone.utc))
-        ) if servicio is not None and objetivos else ()
-        por_objetivo = {}
-        ofertas = []
-        for beneficio in vigentes:
-            oferta = _oferta_beneficio_gastronomia(beneficio)
-            oferta["indice_galeria"] = len(ofertas)
-            ofertas.append(oferta)
-            por_objetivo.setdefault((beneficio.objetivo.tipo, beneficio.objetivo.id), []).append(oferta)
+        ofertas_beneficios_comercios = _ofertas_comercios_gastronomicos(
+            comercio_ids,
+            indice_inicial=len(ofertas_beneficios_productos),
+        )
+        ofertas_beneficios_galeria = (
+            ofertas_beneficios_productos + ofertas_beneficios_comercios
+        )
+        por_producto = {}
+        for oferta in ofertas_beneficios_productos:
+            producto_id = str(oferta["beneficio"].objetivo.id)
+            por_producto.setdefault(producto_id, []).append(oferta)
+        por_comercio = {
+            str(oferta["beneficio"].objetivo.id): oferta
+            for oferta in ofertas_beneficios_comercios
+        }
 
-        def marcar(items, tipo):
+        def marcar(items):
             for item in items:
-                candidatas = por_objetivo.get((tipo, str(item.get("id") or "")), [])
+                candidatas = por_producto.get(str(item.get("id") or ""), [])
                 item["beneficio_20_etiqueta"] = candidatas[0]["etiqueta"] if candidatas else None
                 item["beneficio_20_indice"] = candidatas[0]["indice_galeria"] if candidatas else None
 
-        marcar(comercios_gastronomicos, TipoObjetivo.COMERCIO)
-        marcar(productos_busqueda, TipoObjetivo.GASTRONOMIA_PRODUCTO)
-        marcar(destacados_gastronomicos, TipoObjetivo.GASTRONOMIA_PRODUCTO)
-        marcar(promos_gastronomicas, TipoObjetivo.GASTRONOMIA_PRODUCTO)
-        ofertas_beneficios_galeria = tuple(ofertas)
+        marcar(productos_busqueda)
+        marcar(destacados_gastronomicos)
+        marcar(promos_gastronomicas)
+        for comercio in comercios_gastronomicos:
+            oferta = por_comercio.get(str(comercio.get("id") or ""))
+            comercio["beneficio_20_etiqueta"] = (
+                oferta["etiqueta"] if oferta else None
+            )
+            comercio["beneficio_20_indice"] = (
+                oferta["indice_galeria"] if oferta else None
+            )
     except Exception as error_beneficios:
         current_app.logger.warning("Beneficios no disponibles en galería gastronómica: %s", type(error_beneficios).__name__)
 
@@ -680,6 +751,7 @@ def inicio():
         destacados_gastronomicos=destacados_gastronomicos,
         promos_gastronomicas=promos_gastronomicas,
         busqueda=busqueda,
+        ofertas_beneficios_productos=ofertas_beneficios_productos,
         ofertas_beneficios_galeria=ofertas_beneficios_galeria,
         csrf_beneficios=csrf_beneficios,
     )
@@ -735,6 +807,23 @@ def comercio_gastronomico(comercio_id):
     configuracion = configuraciones[0]
 
     productos = _cargar_catalogo_gastronomico(comercio_id)
+    for producto in productos:
+        producto.setdefault("comercio_id", str(comercio_id))
+
+    ofertas_beneficios_galeria = ()
+    try:
+        ofertas_beneficios_galeria = _ofertas_productos_gastronomicos(
+            productos,
+            {str(comercio_id): comercio.get("nombre_negocio", "")},
+        )
+    except Exception as error_beneficios:
+        current_app.logger.warning(
+            "Beneficios no disponibles en menú gastronómico: %s",
+            type(error_beneficios).__name__,
+        )
+
+    csrf_proveedor = current_app.extensions.get("csrf_beneficios_token")
+    csrf_beneficios = csrf_proveedor() if csrf_proveedor else ""
 
     configuracion["pedido_minimo_mostrar"] = (
         _formatear_precio(
@@ -756,6 +845,8 @@ def comercio_gastronomico(comercio_id):
         configuracion=configuracion,
         productos=productos,
         es_preview=False,
+        ofertas_beneficios_galeria=ofertas_beneficios_galeria,
+        csrf_beneficios=csrf_beneficios,
     )
 
 

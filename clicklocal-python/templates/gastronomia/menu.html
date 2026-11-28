@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="{{ url_for('static', filename='beneficios/beneficios-20.css') }}">
 {% if es_preview %}
 <meta name="robots" content="noindex,nofollow,noarchive,nosnippet,noimageindex">
 <meta name="referrer" content="no-referrer">
@@ -2687,6 +2688,26 @@ input{
         </div>
 
       </div>
+
+      {% if ofertas_beneficios_galeria and not es_preview %}
+        <section class="beneficios-20-gastro beneficios-20-gastro--menu" aria-labelledby="beneficios-menu-titulo">
+          <div class="beneficios-20-gastro__cabecera">
+            <div>
+              <p>OFERTAS VIGENTES</p>
+              <h2 id="beneficios-menu-titulo">Beneficios ClickLocal</h2>
+            </div>
+            <div class="beneficios-20-gastro__controles">
+              <button type="button" data-beneficios-gastro-anterior aria-label="Ver beneficios anteriores">&#8592;</button>
+              <button type="button" data-beneficios-gastro-siguiente aria-label="Ver más beneficios">&#8594;</button>
+            </div>
+          </div>
+          <div class="beneficios-20-gastro__carril" data-beneficios-gastro-carril>
+            {% for oferta in ofertas_beneficios_galeria %}
+              {% include 'beneficios/_producto_gastronomico.html' %}
+            {% endfor %}
+          </div>
+        </section>
+      {% endif %}
 
       <div
         id="menuSearchEmpty"
@@ -6603,6 +6624,22 @@ document.addEventListener(
 
 </script>
 {% endif %}
+
+<script>
+document.querySelectorAll('.beneficios-20-gastro').forEach(function (fila) {
+  var carril = fila.querySelector('[data-beneficios-gastro-carril]');
+  fila.querySelector('[data-beneficios-gastro-anterior]').addEventListener('click', function () {
+    carril.scrollBy({left: -carril.clientWidth * .8, behavior: 'smooth'});
+  });
+  fila.querySelector('[data-beneficios-gastro-siguiente]').addEventListener('click', function () {
+    carril.scrollBy({left: carril.clientWidth * .8, behavior: 'smooth'});
+  });
+});
+</script>
+
+{% with ofertas_beneficios=ofertas_beneficios_galeria, nombre_beneficios=comercio.nombre_negocio %}
+  {% include 'beneficios/_publico_modal.html' %}
+{% endwith %}
 
 
 <script>

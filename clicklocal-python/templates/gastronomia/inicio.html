@@ -1693,6 +1693,27 @@
     </div>
 
 
+    {% if ofertas_beneficios_productos %}
+      <section class="beneficios-20-gastro" aria-labelledby="beneficios-gastro-titulo">
+        <div class="beneficios-20-gastro__cabecera">
+          <div>
+            <p>OFERTAS VIGENTES</p>
+            <h2 id="beneficios-gastro-titulo">Beneficios ClickLocal</h2>
+          </div>
+          <div class="beneficios-20-gastro__controles">
+            <button type="button" data-beneficios-gastro-anterior aria-label="Ver beneficios anteriores">&#8592;</button>
+            <button type="button" data-beneficios-gastro-siguiente aria-label="Ver más beneficios">&#8594;</button>
+          </div>
+        </div>
+        <div class="beneficios-20-gastro__carril" data-beneficios-gastro-carril>
+          {% for oferta in ofertas_beneficios_productos %}
+            {% include 'beneficios/_producto_gastronomico.html' %}
+          {% endfor %}
+        </div>
+      </section>
+    {% endif %}
+
+
     <!-- =====================================================
          RESULTADOS DE PRODUCTOS
          ===================================================== -->
@@ -2532,6 +2553,18 @@ document.addEventListener("DOMContentLoaded", function(){
     }
   });
 })();
+</script>
+
+<script>
+document.querySelectorAll('.beneficios-20-gastro').forEach(function (fila) {
+  var carril = fila.querySelector('[data-beneficios-gastro-carril]');
+  fila.querySelector('[data-beneficios-gastro-anterior]').addEventListener('click', function () {
+    carril.scrollBy({left: -carril.clientWidth * .8, behavior: 'smooth'});
+  });
+  fila.querySelector('[data-beneficios-gastro-siguiente]').addEventListener('click', function () {
+    carril.scrollBy({left: carril.clientWidth * .8, behavior: 'smooth'});
+  });
+});
 </script>
 
 {% with ofertas_beneficios=ofertas_beneficios_galeria, nombre_beneficios='Gastronomía ClickLocal' %}

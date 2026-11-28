@@ -1,0 +1,15 @@
+<button
+  type="button"
+  class="beneficios-20-gastro-card"
+  data-beneficios-galeria-indice="{{ oferta.indice_galeria }}"
+  aria-label="Ver beneficio de {{ oferta.producto.nombre }} en {{ oferta.comercio_nombre }}"
+>
+  <span class="beneficios-20-gastro-card__foto">
+    <img src="{{ oferta.producto.imagen_url }}" alt="{{ oferta.producto.nombre }}" loading="lazy">
+  </span>
+  <span class="beneficios-20-gastro-card__contenido">
+    <span class="beneficios-20-gastro-card__comercio">{{ oferta.comercio_nombre }}</span>
+    <strong class="beneficios-20-gastro-card__producto">{{ oferta.producto.nombre }}</strong>
+    <span class="beneficios-20-gastro-card__descuento">{{ oferta.etiqueta }}</span>
+  </span>
+</button>
