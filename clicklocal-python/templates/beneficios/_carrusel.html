@@ -1,0 +1,40 @@
+{% set ofertas_carrusel = ofertas_beneficios_carrusel | default(ofertas_beneficios_productos, true) %}
+{% if ofertas_carrusel %}
+<section class="beneficios-carrusel{% if beneficios_carrusel_clase %} {{ beneficios_carrusel_clase }}{% endif %}" aria-labelledby="{{ beneficios_carrusel_id }}">
+  <header class="beneficios-carrusel__cabecera">
+    <div>
+      <p>OPORTUNIDADES PARA AHORRAR</p>
+      <h2 id="{{ beneficios_carrusel_id }}">Beneficios ClickLocal</h2>
+      <span>Las mejores ofertas cerca tuyo</span>
+    </div>
+    <nav class="beneficios-carrusel__flechas" aria-label="Navegar beneficios">
+      <button type="button" data-beneficios-anterior aria-label="Ver beneficios anteriores">←</button>
+      <button type="button" data-beneficios-siguiente aria-label="Ver más beneficios">→</button>
+    </nav>
+  </header>
+  <div class="beneficios-carrusel__carril" data-beneficios-carril>
+    {% for oferta in ofertas_carrusel %}
+    {% if oferta.imagen_url %}
+    <button type="button" class="beneficios-carrusel__tarjeta{% if oferta.beneficio.tema_etiqueta.value == 'oscura' %} beneficios-carrusel__tarjeta--bordo{% endif %}"
+      data-beneficios-galeria-indice="{{ oferta.indice_galeria }}"
+      {% if oferta.beneficio.mostrar_cuenta_regresiva %}data-vigente-hasta="{{ oferta.beneficio.vigente_hasta.isoformat() }}"{% endif %}
+      aria-label="Ver beneficio {{ oferta.producto_nombre }} de {{ oferta.comercio_nombre }}">
+      <span class="beneficios-carrusel__foto">
+        <img src="{{ oferta.imagen_url }}" alt="{{ oferta.producto_nombre }}" loading="lazy">
+        <span class="beneficios-carrusel__descuento">{{ oferta.etiqueta }}</span>
+      </span>
+      <span class="beneficios-carrusel__contenido">
+        <span class="beneficios-carrusel__comercio">{{ oferta.comercio_nombre }}</span>
+        <strong class="beneficios-carrusel__producto">{{ oferta.producto_nombre }}</strong>
+        <span class="beneficios-carrusel__precios"><del>{{ oferta.precio_original_mostrar }}</del><b>{{ oferta.precio_final_mostrar }}</b></span>
+        {% if oferta.beneficio.mostrar_cuenta_regresiva %}<span class="beneficios-carrusel__cuenta" data-beneficios-cuenta-regresiva role="status">Calculando…</span>{% endif %}
+        {% if oferta.beneficio.hasta_agotar_stock %}<span class="beneficios-carrusel__stock">Hasta agotar stock</span>{% endif %}
+        <span class="beneficios-carrusel__ver">Ver beneficio</span>
+      </span>
+    </button>
+    {% endif %}
+    {% endfor %}
+  </div>
+</section>
+<script src="{{ url_for('static', filename='beneficios/carrusel.js') }}"></script>
+{% endif %}

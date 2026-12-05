@@ -1,11 +1,22 @@
-{% set menu_publico_url = 'https://clicklocal.com.ar' ~ url_for('gastronomia.comercio_gastronomico', comercio_id=comercio.id) %}
+{% set modalidad_externa = comercio.tienda_externa_habilitada and comercio.tienda_externa_url %}
+{% set menu_publico_href = url_for('redirigir_tienda_externa', comercio_id=comercio.id, origen='modal_publico') if modalidad_externa else url_for('gastronomia.comercio_gastronomico', comercio_id=comercio.id) %}
+{% set menu_publico_url = 'https://clicklocal.com.ar' ~ menu_publico_href %}
 
 {% if panel_seccion in ('productos', 'configuracion', 'plan', 'pedidos', 'ventas') %}
 <div class="mi-negocio-lateral">
-  <a href="{{ url_for('gastronomia.comercio_gastronomico', comercio_id=comercio.id) }}"
+  <a href="{{ menu_publico_href }}"
      class="mi-negocio-lateral-link mi-negocio-lateral-link--publico"
-     target="_blank" rel="noopener noreferrer">Ver menú público ↗</a>
+     target="_blank" rel="noopener noreferrer">{% if modalidad_externa %}Ver tienda o menú online{% else %}Ver menú público{% endif %} ↗</a>
 
+  {% if modalidad_externa %}
+  <button type="button"
+    class="mi-negocio-lateral-link beneficios-20-abrir-modal"
+    data-oferta-externa="1" data-comercio-id="{{ comercio.id }}"
+    data-producto="Oferta de {{ comercio.nombre_negocio | default('mi comercio', true) }}"
+  >Mis beneficios</button>
+  {% endif %}
+
+  {% if not modalidad_externa %}
   <button
     type="button"
     class="mi-negocio-lateral-link mi-negocio-lateral-link--promocionar"
@@ -23,6 +34,7 @@
          {% if panel_seccion == 'pedidos' and pedidos_vista == 'historial' %}aria-current="page"{% endif %}>Historial de pedidos</a>
     </nav>
   </details>
+  {% endif %}
 
   {% if pos_activo %}
   <details class="mi-negocio-nav ventas-nav"{% if panel_seccion == 'ventas' %} open{% endif %}>
@@ -44,9 +56,9 @@
   <details class="mi-negocio-nav"{% if panel_seccion in ('productos', 'configuracion', 'plan') %} open{% endif %}>
     <summary>Mi negocio</summary>
     <nav aria-label="Mi negocio">
-      <a href="{{ url_for('gastronomia.productos_gastronomia') }}"
+      {% if not modalidad_externa %}<a href="{{ url_for('gastronomia.productos_gastronomia') }}"
          class="{% if panel_seccion == 'productos' %}activo{% endif %}"
-         {% if panel_seccion == 'productos' %}aria-current="page"{% endif %}>Menú y productos</a>
+         {% if panel_seccion == 'productos' %}aria-current="page"{% endif %}>Menú y productos</a>{% endif %}
       <a href="{{ url_for('gastronomia.configuracion_gastronomia') }}"
          class="{% if panel_seccion == 'configuracion' %}activo{% endif %}"
          {% if panel_seccion == 'configuracion' %}aria-current="page"{% endif %}>Configuración del negocio</a>
@@ -59,32 +71,41 @@
 {% else %}
 <div class="gastro-nav-wrap">
   <nav class="gastro-nav" aria-label="Operación de Gastronomía">
-    <a href="{{ url_for('gastronomia.pedidos_gastronomia') }}"
+    {% if not modalidad_externa %}<a href="{{ url_for('gastronomia.pedidos_gastronomia') }}"
        class="panel-menu-link{% if panel_seccion == 'pedidos' %} activo{% endif %}"
-       {% if panel_seccion == 'pedidos' %}aria-current="page"{% endif %}>Pedidos</a>
+       {% if panel_seccion == 'pedidos' %}aria-current="page"{% endif %}>Pedidos</a>{% endif %}
     {% if pos_activo %}
     <a href="{{ url_for('gastronomia.ventas_gastronomia') }}"
        class="panel-menu-link{% if panel_seccion == 'ventas' %} activo{% endif %}"
        {% if panel_seccion == 'ventas' %}aria-current="page"{% endif %}>Ventas</a>
     {% endif %}
   </nav>
-  <a href="{{ url_for('gastronomia.comercio_gastronomico', comercio_id=comercio.id) }}"
+  <a href="{{ menu_publico_href }}"
      class="gastro-nav-publico" target="_blank" rel="noopener noreferrer">
-    Ver menú público ↗
+    {% if modalidad_externa %}Ver tienda o menú online{% else %}Ver menú público{% endif %} ↗
   </a>
+  {% if modalidad_externa %}
+  <button type="button"
+    class="mi-negocio-lateral-link beneficios-20-abrir-modal"
+    data-oferta-externa="1" data-comercio-id="{{ comercio.id }}"
+    data-producto="Oferta de {{ comercio.nombre_negocio | default('mi comercio', true) }}"
+  >Mis beneficios</button>
+  {% endif %}
+  {% if not modalidad_externa %}
   <button
     type="button"
     class="mi-negocio-lateral-link mi-negocio-lateral-link--promocionar"
     data-promocionar-menu-abrir
   >📣 Promocionar mi menú</button>
+  {% endif %}
 </div>
 
 <details class="mi-negocio-nav"{% if panel_seccion in ('productos', 'configuracion', 'plan') %} open{% endif %}>
   <summary>Mi negocio</summary>
   <nav aria-label="Mi negocio">
-    <a href="{{ url_for('gastronomia.productos_gastronomia') }}"
+    {% if not modalidad_externa %}<a href="{{ url_for('gastronomia.productos_gastronomia') }}"
        class="{% if panel_seccion == 'productos' %}activo{% endif %}"
-       {% if panel_seccion == 'productos' %}aria-current="page"{% endif %}>Menú y productos</a>
+       {% if panel_seccion == 'productos' %}aria-current="page"{% endif %}>Menú y productos</a>{% endif %}
     <a href="{{ url_for('gastronomia.configuracion_gastronomia') }}"
        class="{% if panel_seccion == 'configuracion' %}activo{% endif %}"
        {% if panel_seccion == 'configuracion' %}aria-current="page"{% endif %}>Configuración del negocio</a>

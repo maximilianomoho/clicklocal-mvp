@@ -1331,18 +1331,6 @@
             </div>
           </div>
 
-          {% if request.args.get("publicacion_estado") == "pausada" %}
-            <p class="panel-descripcion">La publicación quedó pausada.</p>
-          {% elif request.args.get("publicacion_estado") == "activa" %}
-            <p class="panel-descripcion">La publicación quedó activa.</p>
-          {% elif request.args.get("publicacion_estado_error") == "limite_plan" %}
-            <p class="panel-descripcion">Alcanzaste el límite de publicaciones activas de tu plan. Pausá otra publicación antes de activar esta.</p>
-          {% elif request.args.get("publicacion_estado_error") == "moderacion" %}
-            <p class="panel-descripcion">Esta publicación no puede activarse hasta completar la revisión de ClickLocal.</p>
-          {% elif request.args.get("publicacion_estado_error") %}
-            <p class="panel-descripcion">No se pudo cambiar el estado de la publicación.</p>
-          {% endif %}
-
           <div
             style="
               margin:0 0 18px;
@@ -1466,8 +1454,8 @@
 
                           {% if pub.metricas_conversion is not none %}
                             <span>
-                              📈 Tasa de clics a WhatsApp:
-                              {{ pub.metricas_conversion }} %
+                              📈 {{ pub.metricas_conversion }} %
+                              de conversión
                             </span>
                           {% else %}
                             <span style="color:#697386;">
@@ -1475,9 +1463,6 @@
                             </span>
                           {% endif %}
                         </div>
-                        <p style="margin:8px 0 0; color:#697386; font-size:11px; font-weight:600;">
-                          Los clics no garantizan mensajes enviados.
-                        </p>
                       </div>
                     {% endif %}
                   </div>
@@ -1499,26 +1484,7 @@
                       data-imagenes='{{ (pub.imagenes or [])|tojson }}'
                       data-portada="{{ pub.imagen_principal or pub.imagen_url or '' }}"
                     >Editar</button>
-                    <form
-                      method="POST"
-                      action="{{ url_for('cambiar_estado_publicacion', publicacion_id=pub.id) }}"
-                      style="display:inline;"
-                      onsubmit="return confirm('{{ '¿Pausar esta publicación?' if pub.activa else '¿Activar esta publicación?' }}');"
-                    >
-                      <input
-                        type="hidden"
-                        name="csrf_token"
-                        value="{{ session.get('csrf_estado_publicacion', '') }}"
-                      >
-                      <input
-                        type="hidden"
-                        name="accion"
-                        value="{{ 'pausar' if pub.activa else 'activar' }}"
-                      >
-                      <button type="submit">
-                        {{ "Pausar" if pub.activa else "Activar" }}
-                      </button>
-                    </form>
+                    <button type="button">Pausar</button>
                     <form
                       method="POST"
                       action="{{ url_for('eliminar_publicacion', publicacion_id=pub.id) }}"
@@ -1966,6 +1932,8 @@
               Guardar cambios
             </button>
           </form>
+          {% set regreso_tienda = 'panel' %}
+          {% include '_tienda_externa_modal.html' %}
         </article>
 
 
@@ -2870,14 +2838,8 @@
   </script>
   <!-- FIN JS LISTAS BUSCABLES EDITAR ARRIBA -->
 
-  <section class="beneficios-20-recuadro" id="beneficios-20-gestion"
-    data-csrf-token="{{ csrf_beneficios }}">
-    <h2>Mis ofertas de Beneficios</h2>
-    <p>Podés editar o desactivar cada oferta sin borrar sus códigos anteriores.</p>
-    <div id="beneficios-20-lista" aria-live="polite">Cargando ofertas…</div>
-    <p id="beneficios-20-gestion-estado" role="status"></p>
-  </section>
-
+  {# Tecnología histórica de códigos preservada, sin interfaz activa. #}
+  {% if false %}
   <section class="beneficios-20-recuadro" id="beneficios-20-canje"
     data-csrf-token="{{ csrf_beneficios }}">
     <h2>Canjear cupón de Beneficios</h2>
@@ -2899,6 +2861,7 @@
         class="beneficios-20-boton-principal" disabled>Marcar como utilizado</button>
     </div>
   </section>
+  {% endif %}
 
   <div class="beneficios-20-modal" id="beneficios-20-modal"
     data-csrf-token="{{ csrf_beneficios }}" hidden>
@@ -2913,7 +2876,31 @@
           data-cerrar-modal aria-label="Cerrar modal">×</button>
       </header>
       <form id="beneficios-20-formulario" novalidate>
+        <div class="beneficios-20-estado-actual" id="beneficios-20-gestion"
+          data-csrf-token="{{ csrf_beneficios }}" aria-live="polite">
+          <strong>Beneficio actual:</strong>
+          <span id="beneficios-20-lista">Cargando…</span>
+        </div>
         <div class="beneficios-20-modal__contenido">
+          <fieldset class="beneficios-20-recuadro beneficios-20-oferta-externa" data-oferta-externa-campos hidden>
+            <legend><span>★</span> Oferta externa</legend>
+            <p class="beneficios-20-ayuda">Estos datos identifican la oferta en ClickLocal. No crean productos ni un menú interno.</p>
+            <label class="beneficios-20-campo">Fotografía de la oferta
+              <input id="beneficios-20-oferta-foto" type="file" accept="image/jpeg,image/png,image/webp">
+              <input id="beneficios-20-oferta-imagen-url" type="hidden">
+              <small id="beneficios-20-oferta-foto-estado">Elegí una fotografía.</small>
+            </label>
+            <label class="beneficios-20-campo">Nombre del producto o promoción
+              <input id="beneficios-20-oferta-nombre" type="text" maxlength="120">
+            </label>
+            <label class="beneficios-20-campo">Precio original
+              <input id="beneficios-20-oferta-precio" type="number" min="0.01" step="0.01">
+            </label>
+            <div class="beneficios-20-precio-calculado" data-precio-externo-preview hidden>
+              <del data-precio-externo-original></del>
+              <strong data-precio-externo-final></strong>
+            </div>
+          </fieldset>
           <fieldset class="beneficios-20-recuadro">
             <legend><span>1</span> Tipo de beneficio</legend>
             <label class="beneficios-20-campo">Promoción
@@ -2967,37 +2954,66 @@
               <label class="beneficios-20-campo">Hasta<input id="beneficios-20-hora-hasta" type="time" value="21:00"></label></div>
           </fieldset>
           <fieldset class="beneficios-20-recuadro">
-            <legend><span>4</span> Cupos</legend>
-            <div class="beneficios-20-opciones-linea">
-              <label><input type="radio" name="cupo-modo" value="sin-limite" checked> Sin límite</label>
-              <label><input type="radio" name="cupo-modo" value="limitado"> Máximo de códigos</label></div>
-            <label class="beneficios-20-campo" id="beneficios-20-cupo-wrap" hidden>Máximo de códigos
-              <input id="beneficios-20-cupo" type="number" min="1" value="50"></label>
-            <label class="beneficios-20-campo">Máximo de unidades por código
-              <input id="beneficios-20-unidades" type="number" min="1" value="1"></label>
-            <label class="beneficios-20-check"><input id="beneficios-20-mostrar-restantes" type="checkbox"> Mostrar cuántos códigos quedan</label>
+            <legend><span>4</span> Modalidades</legend>
+            <p class="beneficios-20-ayuda">Elegí al menos una modalidad disponible para esta oferta.</p>
+            <div class="beneficios-20-metodos">
+              <label><input type="checkbox" name="modalidad" value="delivery" checked> Delivery</label>
+              <label><input type="checkbox" name="modalidad" value="retiro" checked> Retiro en el comercio</label>
+              <label><input type="checkbox" name="modalidad" value="presencial" checked> Consumo o compra presencial</label>
+            </div>
           </fieldset>
           <fieldset class="beneficios-20-recuadro">
-            <legend><span>5</span> Etiqueta</legend>
+            <legend><span>5</span> Formas de pago</legend>
+            <p class="beneficios-20-ayuda">Formas de pago válidas para esta oferta.</p>
+            <div class="beneficios-20-metodos">
+              <label><input type="checkbox" name="forma-pago-beneficio" value="efectivo" checked> Efectivo</label>
+              <label><input type="checkbox" name="forma-pago-beneficio" value="transferencia" checked> Transferencia</label>
+              <label><input type="checkbox" name="forma-pago-beneficio" value="debito"> Débito</label>
+              <label><input type="checkbox" name="forma-pago-beneficio" value="credito"> Crédito</label>
+            </div>
+          </fieldset>
+          <fieldset class="beneficios-20-recuadro">
+            <legend><span>6</span> Etiqueta</legend>
             <div class="beneficios-20-opciones-linea">
-              <label><input type="radio" name="tema" value="clara" checked> Clara</label>
-              <label><input type="radio" name="tema" value="oscura"> Oscura</label></div>
+              <label><input type="radio" name="tema" value="clara" checked> Amarillo dorado</label>
+              <label><input type="radio" name="tema" value="oscura"> Bordó</label></div>
             <div class="beneficios-20-etiqueta-preview" id="beneficios-20-etiqueta">20% OFF</div>
           </fieldset>
           <fieldset class="beneficios-20-recuadro">
-            <legend><span>6</span> Métodos de utilización</legend>
-            <div class="beneficios-20-metodos">
-              <label><input type="checkbox" name="metodo" value="whatsapp" checked disabled> WhatsApp (configuración)</label>
-              <label><input type="checkbox" name="metodo" value="qr" disabled> QR presencial (próximamente)</label>
-              <label><input type="checkbox" name="metodo" value="carrito" disabled> Carrito (próximamente)</label></div>
+            <legend><span>7</span> Información de la oferta</legend>
+            <label class="beneficios-20-check"><input id="beneficios-20-hasta-agotar-stock" type="checkbox"> Mostrar “Hasta agotar stock”</label>
+            <label class="beneficios-20-check"><input id="beneficios-20-cuenta-regresiva" type="checkbox"> Mostrar cuenta regresiva hasta la finalización real</label>
           </fieldset>
         </div>
         <footer class="beneficios-20-modal__pie">
           <p id="beneficios-20-estado" role="status">Configuración local aislada.</p>
           <div><button type="button" class="beneficios-20-boton-secundario" data-cerrar-modal>Cancelar</button>
+            <button type="button" class="beneficios-20-boton-eliminar" id="beneficios-20-eliminar">Eliminar beneficio</button>
+            <button type="button" class="beneficios-20-boton-secundario" id="beneficios-20-editar">Editar beneficio</button>
             <button type="submit" class="beneficios-20-boton-principal">Guardar beneficio</button></div>
         </footer>
       </form>
+    </section>
+  </div>
+
+  <div class="beneficios-20-modal beneficios-20-externos-modal" id="beneficios-20-externos-modal"
+    role="dialog" aria-modal="true" aria-labelledby="beneficios-20-externos-modal-titulo" hidden>
+    <div class="beneficios-20-modal__fondo" data-cerrar-lista-externos></div>
+    <section class="beneficios-20-modal__panel">
+      <header class="beneficios-20-modal__cabecera">
+        <div><span>BENEFICIOS CLICKLOCAL 2.0</span>
+          <h2 id="beneficios-20-externos-modal-titulo">Mis beneficios</h2>
+          <p>Administrá tus beneficios publicados.</p></div>
+        <button type="button" class="beneficios-20-modal__cerrar"
+          data-cerrar-lista-externos aria-label="Cerrar modal">×</button>
+      </header>
+      <div class="beneficios-20-externos-lista" id="beneficios-20-externos-lista">
+        <div class="beneficios-20-externos-lista__cabecera">
+          <span class="beneficios-20-externos-lista__contador" id="beneficios-20-externos-contador">0/6 publicados</span>
+          <button type="button" class="beneficios-20-externos-lista__crear" id="beneficios-20-externos-crear">Crear beneficio</button>
+        </div>
+        <div id="beneficios-20-externos-tarjetas"></div>
+      </div>
     </section>
   </div>
 

@@ -32,70 +32,6 @@
   <p>{% if panel_seccion == 'configuracion' %}Definí los datos, modalidades y condiciones de tu comercio.{% else %}Administrá el catálogo que ven tus clientes.{% endif %}</p>
 </header>
 
-{% if panel_seccion == 'productos' %}
-<article class="panel-card" style="margin-bottom:20px;">
-  <div class="panel-card-header">
-    <div>
-      <p class="titulo-chico">ESTADO DE LA TIENDA</p>
-      {% if configuracion.publicacion_autorizada_at %}
-        <h2>{{ "Tienda encendida" if configuracion.activo else "Tienda apagada" }}</h2>
-        <p class="panel-descripcion">
-          {% if configuracion.activo %}
-            Tu menú está visible y puede recibir pedidos.
-          {% else %}
-            Tu menú no recibe pedidos nuevos. Podés seguir editando productos y configuración.
-          {% endif %}
-        </p>
-      {% else %}
-        <h2>Pendiente de autorización</h2>
-        <p class="panel-descripcion">
-          La tienda permanece en borrador hasta su primera publicación por ClickLocal.
-        </p>
-      {% endif %}
-    </div>
-
-    {% if configuracion.publicacion_autorizada_at %}
-      <form
-        method="post"
-        action="{{ url_for('gastronomia.cambiar_estado_tienda_gastronomia') }}"
-        onsubmit="return confirm('{{ '¿Apagar temporalmente la tienda?' if configuracion.activo else '¿Encender la tienda?' }}');"
-      >
-        <input type="hidden" name="csrf_token" value="{{ csrf_estado_tienda }}">
-        <input
-          type="hidden"
-          name="accion"
-          value="{{ 'apagar' if configuracion.activo else 'encender' }}"
-        >
-        <button
-          type="submit"
-          class="btn-principal mi-negocio-btn {{ 'mi-negocio-btn--secundario' if configuracion.activo else 'mi-negocio-btn--primario' }}"
-        >
-          {{ "Apagar tienda" if configuracion.activo else "Encender tienda" }}
-        </button>
-      </form>
-    {% endif %}
-  </div>
-
-  {% if request.args.get("tienda_estado") == "encendida" %}
-    <div style="margin-top:14px;padding:12px;border-radius:10px;background:#e8f7ee;color:#166534;font-weight:700;">
-      La tienda quedó encendida.
-    </div>
-  {% elif request.args.get("tienda_estado") == "apagada" %}
-    <div style="margin-top:14px;padding:12px;border-radius:10px;background:#fff7ed;color:#9a3412;font-weight:700;">
-      La tienda quedó apagada. No recibirá pedidos nuevos.
-    </div>
-  {% elif request.args.get("tienda_error") == "sin_autorizacion" %}
-    <div style="margin-top:14px;padding:12px;border-radius:10px;background:#fff1f1;color:#991b1b;font-weight:700;">
-      ClickLocal todavía no autorizó la publicación de esta tienda.
-    </div>
-  {% elif request.args.get("tienda_error") %}
-    <div style="margin-top:14px;padding:12px;border-radius:10px;background:#fff1f1;color:#991b1b;font-weight:700;">
-      No se pudo cambiar el estado de la tienda. Intentá nuevamente.
-    </div>
-  {% endif %}
-</article>
-{% endif %}
-
 {% if panel_seccion == 'configuracion' %}
 
 <article
@@ -210,6 +146,11 @@
     </div>
   </form>
 
+  {% set regreso_tienda = 'gastronomia' %}
+  {% set boton_tienda_clase = 'mi-negocio-btn mi-negocio-btn--secundario' %}
+  {% set boton_tienda_primario = 'mi-negocio-btn mi-negocio-btn--primario' %}
+  {% include '_tienda_externa_modal.html' %}
+
   <section style="margin-top:24px;padding-top:20px;border-top:1px solid #e5e7eb;">
     <p class="titulo-chico">LOGO DEL NEGOCIO</p>
     <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;">
@@ -252,11 +193,39 @@
       </form>
     {% endif %}
   </section>
+
+  <section id="portada-gastronomica" style="margin-top:24px;padding-top:20px;border-top:1px solid #e5e7eb;">
+    <p class="titulo-chico">FOTOGRAFÍA DE PORTADA</p>
+    <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;">
+      <div style="width:min(320px,100%);height:170px;display:flex;align-items:center;justify-content:center;overflow:hidden;border:1px solid #d8dee7;border-radius:18px;background:#f4f1ef;">
+        {% if comercio.portada_gastronomia_url %}
+          <img src="{{ comercio.portada_gastronomia_url }}" alt="Portada actual de {{ comercio.nombre_negocio or 'tu negocio' }}" style="width:100%;height:100%;object-fit:cover;">
+        {% else %}
+          <strong style="color:#681823;">Sin portada propia</strong>
+        {% endif %}
+      </div>
+      <div style="flex:1;min-width:220px;">
+        <h3 style="margin:0 0 6px;">La imagen de tu comercio en Gastronomía</h3>
+        <p class="panel-descripcion">Esta fotografía es independiente de tus productos. Las imágenes horizontales funcionan mejor.</p>
+      </div>
+    </div>
+    {% if request.args.get('portada_ok') %}<div style="margin-top:14px;padding:12px;border-radius:10px;background:#e8f7ee;color:#166534;font-weight:700;">{% if request.args.get('portada_ok') == 'quitada' %}Portada quitada correctamente.{% else %}Portada guardada correctamente.{% endif %}</div>{% endif %}
+    {% if request.args.get('portada_error') %}<div style="margin-top:14px;padding:12px;border-radius:10px;background:#fff1f1;color:#991b1b;font-weight:700;">No se pudo actualizar la portada. Revisá la imagen e intentá nuevamente.</div>{% endif %}
+    <form method="post" action="{{ url_for('subir_portada_gastronomia') }}" enctype="multipart/form-data" style="margin-top:16px;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_beneficios }}">
+      <label><strong>Elegir fotografía</strong><input type="file" name="portada" accept="image/*,.heic,.heif" required style="display:block;margin-top:7px;"></label>
+      <button type="submit" class="mi-negocio-btn mi-negocio-btn--primario" style="margin-top:12px;">Guardar portada</button>
+    </form>
+    {% if comercio.portada_gastronomia_url %}
+      <form method="post" action="{{ url_for('quitar_portada_gastronomia') }}" style="margin-top:10px;" onsubmit="return confirm('¿Querés quitar la fotografía de portada?');">
+        <input type="hidden" name="csrf_token" value="{{ csrf_beneficios }}">
+        <button type="submit" class="mi-negocio-btn mi-negocio-btn--secundario">Quitar portada</button>
+      </form>
+    {% endif %}
+  </section>
 </article>
 
-
-
-
+{% if not comercio.tienda_externa_habilitada %}
 <article
   id="configuracion-negocio"
   class="panel-card"
@@ -702,6 +671,7 @@
   </form>
 
 </article>
+{% endif %}
 
 {% endif %}
 
@@ -1076,6 +1046,12 @@
             <h3>
               {{ producto.nombre }}
             </h3>
+
+            {% if producto.beneficio_20_etiqueta %}
+              <span class="beneficios-20-etiqueta" data-beneficio-etiqueta>
+                {{ producto.beneficio_20_etiqueta }}
+              </span>
+            {% endif %}
 
             <p class="panel-descripcion">
               {{ producto.descripcion or "Sin descripción." }}

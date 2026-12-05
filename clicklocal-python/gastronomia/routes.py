@@ -1,8 +1,8 @@
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 import hashlib
 import hmac
 from io import BytesIO
-import secrets
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -14,6 +14,8 @@ from modulos import obtener_modulo, pos_activo_para_comercio
 from whatsapp import limpiar_numero_whatsapp
 from beneficios.routes import texto_etiqueta as texto_etiqueta_beneficio
 from beneficios.types import ConsultaBeneficios, ObjetivoBeneficio, TipoObjetivo
+from beneficios.rules import calcular_precio_con_beneficio
+from enlaces_externos import EnlaceExternoInvalido, normalizar_enlace_externo
 
 from . import gastronomia_bp
 from .services.delivery import (
@@ -52,25 +54,6 @@ from .services.pedidos import (
 
 LIMITE_PRODUCTOS_ACTIVOS_GASTRONOMIA = 70
 CLICKLOCAL_PUBLIC_ORIGIN_GASTRONOMIA = "https://clicklocal.com.ar"
-CSRF_ESTADO_TIENDA_SESION = "csrf_estado_tienda_gastronomia"
-
-
-def _csrf_estado_tienda_token():
-    token = str(session.get(CSRF_ESTADO_TIENDA_SESION) or "")
-    if not token:
-        token = secrets.token_urlsafe(32)
-        session[CSRF_ESTADO_TIENDA_SESION] = token
-    return token
-
-
-def _csrf_estado_tienda_valido():
-    esperado = str(session.get(CSRF_ESTADO_TIENDA_SESION) or "")
-    recibido = str(request.form.get("csrf_token") or "")
-    return bool(
-        esperado
-        and recibido
-        and secrets.compare_digest(esperado, recibido)
-    )
 
 
 def _oferta_beneficio_gastronomia(beneficio):
@@ -89,10 +72,20 @@ def _oferta_beneficio_gastronomia(beneficio):
     condiciones.append(f"Hasta el {fin.strftime('%d/%m/%Y')}")
     if beneficio.cupo_maximo is not None:
         condiciones.append("Cupo limitado")
+    destino = url_for(
+        "gastronomia.comercio_gastronomico",
+        comercio_id=beneficio.comercio_id,
+    )
+    if beneficio.oferta_externa:
+        destino = url_for(
+            "redirigir_tienda_externa", comercio_id=beneficio.comercio_id,
+            origen="modal_publico",
+        )
     return {
         "beneficio": beneficio,
         "etiqueta": texto_etiqueta_beneficio(beneficio),
         "condiciones": tuple(condiciones),
+        "destino_comercio_url": destino,
     }
 
 
@@ -127,21 +120,71 @@ def _ofertas_productos_gastronomicos(productos, nombres_comercios):
         if str(beneficio.comercio_id) != comercio_id:
             continue
         oferta = _oferta_beneficio_gastronomia(beneficio)
+        nombre_producto = str(producto.get("nombre") or "").strip()
+        if nombre_producto:
+            oferta["titulo_visible"] = (
+                f"{oferta['etiqueta']} en {nombre_producto}"
+            )
         oferta.update({
             "indice_galeria": len(ofertas),
             "producto": producto,
             "comercio_nombre": nombres_comercios.get(comercio_id, ""),
+            "imagen_url": producto.get("imagen_url"),
+            "producto_nombre": nombre_producto,
+            "precio_original_mostrar": _formatear_precio(producto.get("precio")),
+            "precio_final_mostrar": _formatear_precio(
+                calcular_precio_con_beneficio(
+                    Decimal(str(producto.get("precio"))), beneficio
+                )
+            ),
+            "destino_comercio_url": url_for(
+                "gastronomia.comercio_gastronomico",
+                comercio_id=comercio_id,
+                _anchor=f"producto-{producto['id']}",
+            ),
         })
         ofertas.append(oferta)
     return tuple(ofertas)
 
 
-def _ofertas_comercios_gastronomicos(comercio_ids, indice_inicial=0):
+def _marcar_beneficios_productos(items, ofertas):
+    """Asocia solo ofertas inequívocas y devuelve conflictos activos."""
+    por_producto = {}
+    for oferta in ofertas:
+        producto_id = str(oferta["beneficio"].objetivo.id)
+        por_producto.setdefault(producto_id, []).append(oferta)
+
+    conflictos = []
+    for item in items:
+        producto_id = str(item.get("id") or "")
+        candidatas = por_producto.get(producto_id, [])
+        item["beneficio_20_etiqueta"] = None
+        item["beneficio_20_indice"] = None
+        item["beneficio_20_tema"] = None
+        item["beneficio_20_conflicto"] = len(candidatas) > 1
+        if len(candidatas) == 1:
+            item["beneficio_20_etiqueta"] = candidatas[0]["etiqueta"]
+            item["beneficio_20_indice"] = candidatas[0]["indice_galeria"]
+            tema_etiqueta = getattr(
+                candidatas[0]["beneficio"], "tema_etiqueta", None
+            )
+            item["beneficio_20_tema"] = getattr(
+                tema_etiqueta, "value", tema_etiqueta
+            )
+        elif len(candidatas) > 1:
+            conflictos.append((producto_id, len(candidatas)))
+    return tuple(conflictos)
+
+
+def _ofertas_comercios_gastronomicos(comercios, indice_inicial=0):
     """Recupera beneficios directos de comercios para el modal público."""
     servicio = current_app.extensions.get("servicio_beneficios")
+    comercios_por_id = {
+        str(item.get("id")): item for item in comercios if item.get("id")
+    }
     objetivos = tuple(
         ObjetivoBeneficio(TipoObjetivo.COMERCIO, comercio_id)
-        for comercio_id in sorted(str(item) for item in comercio_ids if item)
+        for comercio_id in sorted(comercios_por_id)
     )
     if servicio is None or not objetivos:
         return ()
@@ -151,7 +194,28 @@ def _ofertas_comercios_gastronomicos(comercio_ids, indice_inicial=0):
     )
     ofertas = []
     for beneficio in vigentes:
+        comercio = comercios_por_id.get(str(beneficio.comercio_id))
+        if not (
+            comercio and beneficio.oferta_externa
+            and comercio.get("tienda_externa_habilitada")
+            and comercio.get("tienda_externa_url")
+        ):
+            continue
         oferta = _oferta_beneficio_gastronomia(beneficio)
+        precio_original = beneficio.oferta_precio_original
+        oferta.update({
+            "imagen_url": beneficio.oferta_imagen_url,
+            "producto_nombre": beneficio.oferta_nombre,
+            "comercio_nombre": str(comercio.get("nombre_negocio") or ""),
+            "precio_original_mostrar": _formatear_precio(precio_original),
+            "precio_final_mostrar": _formatear_precio(
+                calcular_precio_con_beneficio(precio_original, beneficio)
+            ),
+            "destino_comercio_url": url_for(
+                "redirigir_tienda_externa", comercio_id=beneficio.comercio_id,
+                origen="carrusel_ofertas",
+            ),
+        })
         oferta["indice_galeria"] = indice_inicial + len(ofertas)
         ofertas.append(oferta)
     return tuple(ofertas)
@@ -465,7 +529,8 @@ def inicio():
             .table("comercios")
             .select(
                 "id,nombre_negocio,categoria,descripcion,"
-                "logo_url,direccion,whatsapp,activo"
+                "logo_url,direccion,whatsapp,activo,portada_gastronomia_url,"
+                "tienda_externa_habilitada,tienda_externa_url"
             )
             .in_("id", comercio_ids)
             .eq("activo", True)
@@ -535,6 +600,19 @@ def inicio():
             comercio_id = str(comercio.get("id"))
             config = config_por_comercio.get(comercio_id, {})
 
+            comercio["tienda_externa_disponible"] = False
+            if comercio.get("tienda_externa_habilitada"):
+                try:
+                    normalizar_enlace_externo(comercio.get("tienda_externa_url"))
+                    comercio["tienda_externa_disponible"] = True
+                except EnlaceExternoInvalido:
+                    pass
+            if comercio.get("tienda_externa_habilitada") and (
+                not comercio["tienda_externa_disponible"]
+                or not comercio.get("portada_gastronomia_url")
+            ):
+                continue
+
             comercio["acepta_delivery"] = bool(
                 config.get("acepta_delivery")
             )
@@ -546,8 +624,21 @@ def inicio():
             )
             comercio["costo_envio"] = config.get("costo_envio")
             comercio["imagen_portada"] = (
-                imagen_por_comercio.get(comercio_id)
+                comercio.get("portada_gastronomia_url")
+                or imagen_por_comercio.get(comercio_id)
                 or comercio.get("logo_url")
+            )
+            comercio["destino_publico_url"] = (
+                url_for(
+                    "redirigir_tienda_externa",
+                    comercio_id=comercio_id,
+                    origen="galeria_gastronomica",
+                )
+                if comercio["tienda_externa_disponible"]
+                else url_for(
+                    "gastronomia.comercio_gastronomico",
+                    comercio_id=comercio_id,
+                )
             )
 
             comercio["busqueda_texto"] = " ".join([
@@ -706,30 +797,33 @@ def inicio():
             nombre_comercio_por_id,
         )
         ofertas_beneficios_comercios = _ofertas_comercios_gastronomicos(
-            comercio_ids,
+            comercios_gastronomicos,
             indice_inicial=len(ofertas_beneficios_productos),
         )
         ofertas_beneficios_galeria = (
             ofertas_beneficios_productos + ofertas_beneficios_comercios
         )
-        por_producto = {}
-        for oferta in ofertas_beneficios_productos:
-            producto_id = str(oferta["beneficio"].objetivo.id)
-            por_producto.setdefault(producto_id, []).append(oferta)
         por_comercio = {
             str(oferta["beneficio"].objetivo.id): oferta
             for oferta in ofertas_beneficios_comercios
         }
 
-        def marcar(items):
-            for item in items:
-                candidatas = por_producto.get(str(item.get("id") or ""), [])
-                item["beneficio_20_etiqueta"] = candidatas[0]["etiqueta"] if candidatas else None
-                item["beneficio_20_indice"] = candidatas[0]["indice_galeria"] if candidatas else None
-
-        marcar(productos_busqueda)
-        marcar(destacados_gastronomicos)
-        marcar(promos_gastronomicas)
+        conflictos = set()
+        conflictos.update(_marcar_beneficios_productos(
+            productos_busqueda, ofertas_beneficios_productos
+        ))
+        conflictos.update(_marcar_beneficios_productos(
+            destacados_gastronomicos, ofertas_beneficios_productos
+        ))
+        conflictos.update(_marcar_beneficios_productos(
+            promos_gastronomicas, ofertas_beneficios_productos
+        ))
+        for producto_id, cantidad in sorted(conflictos):
+            current_app.logger.warning(
+                "Conflicto de beneficios vigentes para producto gastronómico %s: %s ofertas",
+                producto_id,
+                cantidad,
+            )
         for comercio in comercios_gastronomicos:
             oferta = por_comercio.get(str(comercio.get("id") or ""))
             comercio["beneficio_20_etiqueta"] = (
@@ -816,6 +910,15 @@ def comercio_gastronomico(comercio_id):
             productos,
             {str(comercio_id): comercio.get("nombre_negocio", "")},
         )
+        conflictos = _marcar_beneficios_productos(
+            productos, ofertas_beneficios_galeria
+        )
+        for producto_id, cantidad in conflictos:
+            current_app.logger.warning(
+                "Conflicto de beneficios vigentes para producto gastronómico %s: %s ofertas",
+                producto_id,
+                cantidad,
+            )
     except Exception as error_beneficios:
         current_app.logger.warning(
             "Beneficios no disponibles en menú gastronómico: %s",
@@ -983,7 +1086,7 @@ def _comercio_panel_gastronomia():
             .select(
                 "id,user_id,nombre_negocio,whatsapp,"
                 "direccion,direccion_mostrar,ciudad,categoria,descripcion,"
-                "logo_url,activo,"
+                "logo_url,activo,portada_gastronomia_url,tienda_externa_habilitada,tienda_externa_url,"
                 "terminos_version,terminos_aceptados_at"
             )
             .eq("id", comercio_id)
@@ -1003,7 +1106,7 @@ def _comercio_panel_gastronomia():
             .select(
                 "id,user_id,nombre_negocio,whatsapp,"
                 "direccion,direccion_mostrar,ciudad,categoria,descripcion,"
-                "logo_url,activo,"
+                "logo_url,activo,portada_gastronomia_url,tienda_externa_habilitada,tienda_externa_url,"
                 "terminos_version,terminos_aceptados_at"
             )
             .eq("id", comercio_id)
@@ -1550,9 +1653,6 @@ def ventas_gastronomia():
 
     comercio_id = comercio.get("id")
     pos_activo = _pos_activo_gastronomia(comercio_id)
-    if not pos_activo:
-        return redirect(url_for("gastronomia.pedidos_gastronomia"))
-
     caja_abierta = None
     ultima_caja = None
     if pos_activo:
@@ -3603,78 +3703,6 @@ def plan_gastronomia():
     return panel_gastronomia("plan")
 
 
-@gastronomia_bp.post("/panel/tienda/estado")
-def cambiar_estado_tienda_gastronomia():
-    comercio = _comercio_panel_gastronomia()
-
-    if not comercio:
-        return redirect(url_for("login"))
-
-    if not _csrf_estado_tienda_valido():
-        abort(400)
-
-    accion = str(request.form.get("accion") or "").strip().lower()
-
-    if accion not in {"encender", "apagar"}:
-        return redirect(url_for(
-            "gastronomia.panel_gastronomia",
-            tienda_error="accion_invalida",
-        ))
-
-    comercio_id = comercio.get("id")
-
-    try:
-        configuracion_res = (
-            supabase_admin
-            .table("gastronomia_configuracion")
-            .select("comercio_id,activo,publicacion_autorizada_at")
-            .eq("comercio_id", comercio_id)
-            .limit(1)
-            .execute()
-        )
-        configuraciones = configuracion_res.data or []
-
-        if not configuraciones:
-            return redirect(url_for(
-                "gastronomia.configuracion_inicial"
-            ))
-
-        configuracion = configuraciones[0]
-
-        if not configuracion.get("publicacion_autorizada_at"):
-            return redirect(url_for(
-                "gastronomia.panel_gastronomia",
-                tienda_error="sin_autorizacion",
-            ))
-
-        nuevo_estado = accion == "encender"
-
-        (
-            supabase_admin
-            .table("gastronomia_configuracion")
-            .update({"activo": nuevo_estado})
-            .eq("comercio_id", comercio_id)
-            .execute()
-        )
-
-        return redirect(url_for(
-            "gastronomia.panel_gastronomia",
-            tienda_estado=("encendida" if nuevo_estado else "apagada"),
-        ))
-
-    except Exception as error:
-        print(
-            "ERROR CAMBIANDO ESTADO TIENDA GASTRONOMICA:",
-            type(error),
-            error,
-            flush=True,
-        )
-        return redirect(url_for(
-            "gastronomia.panel_gastronomia",
-            tienda_error="servidor",
-        ))
-
-
 @gastronomia_bp.route("/panel", methods=["GET", "POST"])
 def panel_gastronomia(panel_seccion="productos"):
     comercio = _comercio_panel_gastronomia()
@@ -3683,6 +3711,9 @@ def panel_gastronomia(panel_seccion="productos"):
         return redirect(url_for("login"))
 
     comercio_id = comercio.get("id")
+
+    if comercio.get("tienda_externa_habilitada") and panel_seccion == "productos":
+        panel_seccion = "configuracion"
 
     if request.method == "POST" or any(
         request.args.get(clave)
@@ -3702,6 +3733,9 @@ def panel_gastronomia(panel_seccion="productos"):
     ):
         panel_seccion = "configuracion"
 
+    if comercio.get("tienda_externa_habilitada") and panel_seccion == "productos":
+        panel_seccion = "configuracion"
+
     configuracion_res = (
         supabase_admin
         .table("gastronomia_configuracion")
@@ -3712,7 +3746,7 @@ def panel_gastronomia(panel_seccion="productos"):
             "descuento_transferencia_pct,delivery_distancia_activo,"
             "delivery_franjas,delivery_origen_direccion,"
             "delivery_origen_latitud,delivery_origen_longitud,"
-            "modalidad_pedidos,publicacion_autorizada_at"
+            "modalidad_pedidos"
         )
         .eq("comercio_id", comercio_id)
         .limit(1)
@@ -3771,12 +3805,15 @@ def panel_gastronomia(panel_seccion="productos"):
 
     if panel_seccion == "configuracion":
         pos_activo = _pos_activo_gastronomia(comercio_id)
+        csrf_proveedor = current_app.extensions.get("csrf_beneficios_token")
+        csrf_beneficios = csrf_proveedor() if csrf_proveedor else ""
         return render_template(
             "gastronomia/configuracion.html",
             comercio=comercio,
             configuracion=configuracion,
             panel_seccion="configuracion",
             pos_activo=pos_activo,
+            csrf_beneficios=csrf_beneficios,
         )
 
     productos_res = (
@@ -3796,6 +3833,24 @@ def panel_gastronomia(panel_seccion="productos"):
     productos = productos_res.data or []
     categorias = _categorias_catalogo(productos)
 
+    beneficios_por_producto = {}
+    try:
+        servicio_beneficios = current_app.extensions.get("servicio_beneficios")
+        if servicio_beneficios is not None:
+            beneficios_por_producto = {
+                str(beneficio.objetivo.id): beneficio
+                for beneficio in servicio_beneficios.listar_del_comercio(
+                    str(comercio_id)
+                )
+                if beneficio.activo
+                and beneficio.objetivo.tipo is TipoObjetivo.GASTRONOMIA_PRODUCTO
+            }
+    except Exception as error_beneficios_panel:
+        current_app.logger.warning(
+            "Beneficios no disponibles en panel gastronómico: %s",
+            type(error_beneficios_panel).__name__,
+        )
+
     cantidad_productos_activos = sum(
         1
         for producto in productos
@@ -3803,6 +3858,12 @@ def panel_gastronomia(panel_seccion="productos"):
     )
 
     for producto in productos:
+        beneficio_producto = beneficios_por_producto.get(str(producto.get("id")))
+        producto["beneficio_20_etiqueta"] = (
+            texto_etiqueta_beneficio(beneficio_producto)
+            if beneficio_producto is not None
+            else None
+        )
         producto["precio_mostrar"] = _formatear_precio(
             producto.get("precio")
         )
@@ -4186,7 +4247,6 @@ def panel_gastronomia(panel_seccion="productos"):
         metricas_por_producto=metricas_por_producto,
         periodo_metricas=periodo_metricas,
         panel_seccion="productos",
-        csrf_estado_tienda=_csrf_estado_tienda_token(),
         csrf_beneficios=csrf_beneficios,
     )
 
@@ -4909,6 +4969,41 @@ def cotizar_delivery(comercio_id):
 
 
 @gastronomia_bp.route(
+    "/comercio/<comercio_id>/pedido/cotizar-beneficios",
+    methods=["POST"]
+)
+def cotizar_beneficios_pedido(comercio_id):
+    payload = request.get_json(silent=True) or {}
+    modalidad = str(payload.get("modalidad") or "").strip().lower()
+    forma_pago = str(payload.get("forma_pago") or "").strip().lower()
+    detalle = payload.get("detalle") or []
+    if modalidad not in ("delivery", "retiro"):
+        return jsonify({"ok": False, "error": "Elegí Delivery o Retiro."}), 400
+    if forma_pago not in ("efectivo", "transferencia"):
+        return jsonify({"ok": False, "error": "Elegí una forma de pago."}), 400
+    try:
+        resultado = crear_pedido(
+            comercio_id=comercio_id,
+            nombre="Cotización",
+            apellido="ClickLocal",
+            telefono="0000000000",
+            telefono_normalizado="0000000000",
+            modalidad=modalidad,
+            direccion="",
+            forma_pago=forma_pago,
+            paga_con=None,
+            observaciones="",
+            items=detalle,
+            origen="clicklocal",
+            servicio_beneficios=current_app.extensions.get("servicio_beneficios"),
+            solo_cotizar=True,
+        )
+    except PedidoError as error:
+        return jsonify({"ok": False, "error": error.mensaje}), error.status_code
+    return jsonify({"ok": True, **resultado})
+
+
+@gastronomia_bp.route(
     "/comercio/<comercio_id>/pedido",
     methods=["POST"]
 )
@@ -5108,6 +5203,7 @@ def registrar_pedido(comercio_id):
             cotizacion_delivery=cotizacion_delivery,
             idempotency_key=idempotency_key,
             idempotency_fingerprint=idempotency_fingerprint,
+            servicio_beneficios=current_app.extensions.get("servicio_beneficios"),
         )
     except (PedidoError, DeliveryError) as error:
         return jsonify({

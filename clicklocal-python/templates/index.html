@@ -3682,6 +3682,9 @@ html {
       </div>
     </section>
 
+    {% with ofertas_beneficios_carrusel=ofertas_beneficios_galeria, beneficios_carrusel_id='beneficios-general-titulo', beneficios_carrusel_clase='beneficios-carrusel--general' %}
+      {% include 'beneficios/_carrusel.html' %}
+    {% endwith %}
 
     {% endif %}
 

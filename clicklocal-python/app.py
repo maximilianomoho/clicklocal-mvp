@@ -67,6 +67,8 @@ from beneficios.routes import (
 )
 from beneficios.services import ServicioBeneficios
 from beneficios.types import ConsultaBeneficios, ObjetivoBeneficio, TipoObjetivo
+from beneficios.rules import calcular_precio_con_beneficio
+from enlaces_externos import EnlaceExternoInvalido, normalizar_enlace_externo
 
 
 def normalizar_precio(valor):
@@ -185,6 +187,21 @@ def precio_publicacion_comprable(valor):
         return precio.quantize(Decimal("0.01"))
     except InvalidOperation:
         return None
+
+
+def imagen_principal_publicacion(publicacion):
+    imagenes = (publicacion or {}).get("imagenes") or []
+    primera_imagen = ""
+
+    if isinstance(imagenes, list) and imagenes:
+        primera_imagen = str(imagenes[0] or "").strip()
+
+    return str(
+        (publicacion or {}).get("imagen_principal")
+        or (publicacion or {}).get("imagen_url")
+        or primera_imagen
+        or ""
+    ).strip()
 
 
 app = Flask(__name__)
@@ -963,6 +980,45 @@ def analytics_whatsapp(comercio_id):
         print("ERROR analytics_whatsapp:", e, flush=True)
 
     return redirect(url_for("inicio"))
+
+
+ORIGENES_TIENDA_EXTERNA = {
+    "galeria_gastronomica", "detalle_publicacion",
+    "carrusel_ofertas", "modal_publico",
+}
+
+
+@app.route("/salir/tienda/<comercio_id>")
+def redirigir_tienda_externa(comercio_id):
+    """Redirige sólo al enlace habilitado y almacenado por el comercio."""
+    comercio_id = uuid_o_none(comercio_id)
+    if not comercio_id:
+        return redirect(url_for("inicio"))
+    origen = str(request.args.get("origen") or "").strip()
+    if origen not in ORIGENES_TIENDA_EXTERNA:
+        origen = "enlace_externo"
+    try:
+        respuesta = (supabase_admin.table("comercios")
+            .select("id,nombre_negocio,activo,tienda_externa_habilitada,tienda_externa_url")
+            .eq("id", comercio_id).limit(1).execute())
+        comercios = respuesta.data or []
+        if not comercios:
+            return redirect(url_for("inicio"))
+        comercio = comercios[0]
+        if comercio.get("activo") is False or not comercio.get("tienda_externa_habilitada"):
+            return redirect(url_for("inicio"))
+        destino = normalizar_enlace_externo(comercio.get("tienda_externa_url"))
+        try:
+            analytics_registrar_evento(
+                "click_tienda_externa", comercio_id=comercio_id, origen=origen,
+                metadata={"nombre_negocio": comercio.get("nombre_negocio") or ""},
+            )
+        except Exception as error_metricas:
+            print("ERROR metricas tienda externa:", type(error_metricas), error_metricas, flush=True)
+        return redirect(destino)
+    except Exception as error:
+        print("ERROR redirigir_tienda_externa:", type(error), error, flush=True)
+        return redirect(url_for("inicio"))
 
 
 
@@ -3408,7 +3464,16 @@ def inicio():
 
     ofertas_beneficios_galeria = ()
     try:
-        publicaciones_beneficios = list(publicaciones_finales) + list(publicaciones_mas_vistas)
+        publicaciones_beneficios = [
+            item
+            for item in (list(publicaciones_finales) + list(publicaciones_mas_vistas))
+            if not item.get("es_gastronomia")
+            and not _categoria_gastronomica(item.get("categoria"))
+        ]
+        comercios_beneficios_generales = [
+            item for item in comercios_para_descubrir
+            if not _categoria_gastronomica(item.get("categoria"))
+        ]
         ids_publicaciones = {
             str(item.get("id")) for item in publicaciones_beneficios
             if item.get("id") and item.get("tipo") != "cartelera"
@@ -3419,7 +3484,7 @@ def inicio():
         }
         ids_comercios.update(
             str(item.get("id") or item.get("comercio_id"))
-            for item in comercios_para_descubrir
+            for item in comercios_beneficios_generales
             if item.get("id") or item.get("comercio_id")
         )
         objetivos = tuple(
@@ -3431,8 +3496,30 @@ def inicio():
         ) if objetivos else ()
         por_objetivo = {}
         ofertas = []
+        publicaciones_por_id = {
+            str(item.get("id")): item for item in publicaciones_beneficios
+            if item.get("id") and item.get("tipo") != "cartelera"
+        }
+        nombres_comercio = {
+            str(item.get("id") or item.get("comercio_id")): str(
+                item.get("nombre_negocio") or item.get("nombre") or ""
+            )
+            for item in comercios_para_descubrir
+        }
         for beneficio in vigentes:
             oferta = _oferta_beneficio_publica(beneficio)
+            publicacion = publicaciones_por_id.get(str(beneficio.objetivo.id))
+            if publicacion:
+                precio_original = precio_publicacion_comprable(publicacion.get("precio"))
+                oferta.update({
+                    "imagen_url": imagen_principal_publicacion(publicacion),
+                    "producto_nombre": str(publicacion.get("nombre") or beneficio.titulo),
+                    "comercio_nombre": str(publicacion.get("comercio_nombre") or nombres_comercio.get(str(beneficio.comercio_id)) or "ClickLocal"),
+                    "precio_original_mostrar": formatear_precio(precio_original),
+                    "precio_final_mostrar": formatear_precio(
+                        calcular_precio_con_beneficio(precio_original, beneficio)
+                    ) if precio_original is not None else "Consultar precio",
+                })
             oferta["indice_galeria"] = len(ofertas)
             ofertas.append(oferta)
             por_objetivo.setdefault((beneficio.objetivo.tipo, beneficio.objetivo.id), []).append(oferta)
@@ -3444,7 +3531,7 @@ def inicio():
             )
             item["beneficio_20_etiqueta"] = candidatas[0]["etiqueta"] if candidatas else None
             item["beneficio_20_indice"] = candidatas[0]["indice_galeria"] if candidatas else None
-        for item in comercios_para_descubrir:
+        for item in comercios_beneficios_generales:
             comercio_id_beneficio = str(item.get("id") or item.get("comercio_id") or "")
             candidatas = por_objetivo.get((TipoObjetivo.COMERCIO, comercio_id_beneficio), [])
             item["beneficio_20_etiqueta"] = candidatas[0]["etiqueta"] if candidatas else None
@@ -3660,6 +3747,11 @@ def publicaciones_recientes_api():
 @app.route("/cartelera-demo")
 def cartelera_demo():
     return render_template("cartelera_demo.html")
+
+
+@app.route("/prueba-video", methods=["GET"])
+def prueba_video():
+    return render_template("prueba_video.html")
 
 
 
@@ -4622,26 +4714,6 @@ def login():
 
 # PANEL DEL COMERCIO
 
-CSRF_ESTADO_PUBLICACION_SESION = "csrf_estado_publicacion"
-
-
-def _csrf_estado_publicacion_token():
-    token = str(session.get(CSRF_ESTADO_PUBLICACION_SESION) or "")
-    if not token:
-        token = secrets.token_urlsafe(32)
-        session[CSRF_ESTADO_PUBLICACION_SESION] = token
-    return token
-
-
-def _csrf_estado_publicacion_valido():
-    esperado = str(session.get(CSRF_ESTADO_PUBLICACION_SESION) or "")
-    recibido = str(request.form.get("csrf_token") or "")
-    return bool(
-        esperado
-        and recibido
-        and secrets.compare_digest(esperado, recibido)
-    )
-
 def limite_publicaciones_por_plan(comercio):
     plan = str((comercio or {}).get("plan") or "gratis").strip().lower()
     return 100 if plan == "premium" else 30
@@ -5141,6 +5213,80 @@ def quitar_logo_negocio():
         )
 
 
+@app.route("/panel/gastronomia/portada/subir", methods=["POST"])
+def subir_portada_gastronomia():
+    try:
+        comercio = _comercio_configuracion_externa_actual()
+    except Exception:
+        comercio = None
+    if not comercio:
+        return redirect(url_for("login"))
+    esperado = str(session.get("csrf_beneficios") or "")
+    recibido = str(request.form.get("csrf_token") or "")
+    if not esperado or not recibido or not secrets.compare_digest(esperado, recibido):
+        return "Solicitud inválida.", 403
+    archivo = request.files.get("portada")
+    if not archivo or not getattr(archivo, "filename", "").strip():
+        return redirect(url_for("gastronomia.configuracion_gastronomia", portada_error="sin_imagen") + "#portada-gastronomica")
+    try:
+        buffer_portada = procesar_imagen_clicklocal(archivo, contexto="portada_gastronomia")
+        ruta_objeto = f"portadas-gastronomia/{comercio['id']}/{uuid.uuid4().hex}.jpg"
+        contenido = buffer_portada.getvalue()
+        try:
+            supabase_admin.storage.from_("publicaciones").upload(
+                ruta_objeto, contenido, file_options={"content-type": "image/jpeg"}
+            )
+        except TypeError:
+            supabase_admin.storage.from_("publicaciones").upload(
+                ruta_objeto, contenido, {"content-type": "image/jpeg"}
+            )
+        url_res = supabase_admin.storage.from_("publicaciones").get_public_url(ruta_objeto)
+        if isinstance(url_res, dict):
+            portada_url = url_res.get("publicURL") or url_res.get("publicUrl") or url_res.get("public_url") or ""
+        else:
+            portada_url = str(url_res or "")
+        portada_url = str(portada_url).strip()
+        if not portada_url:
+            raise RuntimeError("No se obtuvo la URL pública de la portada.")
+        (supabase_admin.table("comercios").update({"portada_gastronomia_url": portada_url})
+            .eq("id", comercio["id"]).execute())
+        comercio_sesion = dict(session.get("comercio") or {})
+        comercio_sesion["portada_gastronomia_url"] = portada_url
+        session["comercio"] = comercio_sesion
+        session.modified = True
+        return redirect(url_for("gastronomia.configuracion_gastronomia", portada_ok="1") + "#portada-gastronomica")
+    except ValueError:
+        return redirect(url_for("gastronomia.configuracion_gastronomia", portada_error="formato") + "#portada-gastronomica")
+    except Exception as error:
+        print("ERROR SUBIENDO PORTADA GASTRONOMICA:", type(error), error, flush=True)
+        return redirect(url_for("gastronomia.configuracion_gastronomia", portada_error="subida") + "#portada-gastronomica")
+
+
+@app.route("/panel/gastronomia/portada/quitar", methods=["POST"])
+def quitar_portada_gastronomia():
+    try:
+        comercio = _comercio_configuracion_externa_actual()
+    except Exception:
+        comercio = None
+    if not comercio:
+        return redirect(url_for("login"))
+    esperado = str(session.get("csrf_beneficios") or "")
+    recibido = str(request.form.get("csrf_token") or "")
+    if not esperado or not recibido or not secrets.compare_digest(esperado, recibido):
+        return "Solicitud inválida.", 403
+    try:
+        (supabase_admin.table("comercios").update({"portada_gastronomia_url": None})
+            .eq("id", comercio["id"]).execute())
+        comercio_sesion = dict(session.get("comercio") or {})
+        comercio_sesion["portada_gastronomia_url"] = None
+        session["comercio"] = comercio_sesion
+        session.modified = True
+        return redirect(url_for("gastronomia.configuracion_gastronomia", portada_ok="quitada") + "#portada-gastronomica")
+    except Exception as error:
+        print("ERROR QUITANDO PORTADA GASTRONOMICA:", type(error), error, flush=True)
+        return redirect(url_for("gastronomia.configuracion_gastronomia", portada_error="quitar") + "#portada-gastronomica")
+
+
 _configuracion_beneficios = ConfiguracionBeneficios.desde_entorno(os.environ)
 
 
@@ -5190,13 +5336,22 @@ def _oferta_beneficio_publica(beneficio):
     else:
         condiciones.append("Durante todo el día")
     fecha_fin = beneficio.vigente_hasta.astimezone(ZoneInfo(beneficio.zona_horaria))
-    condiciones.append(f"Hasta el {fecha_fin.strftime('%d/%m/%Y')}")
-    if beneficio.cupo_maximo is not None:
-        condiciones.append("Cupo limitado")
+    condiciones.append(
+        f"Hasta el {fecha_fin.strftime('%d/%m/%Y a las %H:%M')} "
+        f"({beneficio.zona_horaria})"
+    )
+    destino = url_for("perfil_comercio", comercio_id=beneficio.comercio_id)
+    if beneficio.oferta_externa:
+        destino = url_for(
+            "redirigir_tienda_externa",
+            comercio_id=beneficio.comercio_id,
+            origen="carrusel_ofertas",
+        )
     return {
         "beneficio": beneficio,
         "etiqueta": texto_etiqueta_beneficio(beneficio),
         "condiciones": tuple(condiciones),
+        "destino_comercio_url": destino,
     }
 
 
@@ -5205,6 +5360,63 @@ def _comercio_beneficios_sesion():
         return None
     comercio = session.get("comercio") or {}
     return str(comercio.get("id") or "") or None
+
+
+def _titulo_visible_beneficio_publico(beneficio):
+    """Deriva la identidad gastronómica sin alterar el título persistido."""
+    if beneficio.oferta_externa and beneficio.oferta_nombre:
+        return f"{texto_etiqueta_beneficio(beneficio)} en {beneficio.oferta_nombre}"
+    if beneficio.objetivo.tipo is not TipoObjetivo.GASTRONOMIA_PRODUCTO:
+        return beneficio.titulo
+    try:
+        respuesta = (
+            supabase_admin
+            .table("gastronomia_productos")
+            .select("id,comercio_id,nombre,activo")
+            .eq("id", beneficio.objetivo.id)
+            .eq("comercio_id", beneficio.comercio_id)
+            .eq("activo", True)
+            .limit(1)
+            .execute()
+        )
+        productos = respuesta.data or []
+        nombre_producto = (
+            str(productos[0].get("nombre") or "").strip()
+            if productos else ""
+        )
+        if nombre_producto:
+            return (
+                f"{texto_etiqueta_beneficio(beneficio)} "
+                f"en {nombre_producto}"
+            )
+        app.logger.warning(
+            "No se pudo resolver el título visible de un beneficio gastronómico"
+        )
+    except Exception as error:
+        app.logger.warning(
+            "No se pudo resolver el título visible de un beneficio gastronómico: %s",
+            type(error).__name__,
+        )
+    return beneficio.titulo
+
+
+def _nombre_comercio_beneficio_publico(comercio_id):
+    """Resuelve el nombre desde un comercio público previamente identificado."""
+    try:
+        comercio = _cargar_comercio_publico(comercio_id)
+        if comercio:
+            nombre = str(comercio.get("nombre_negocio") or "").strip()
+            if nombre:
+                return nombre
+        app.logger.warning(
+            "No se pudo resolver el nombre público de un comercio para Beneficios"
+        )
+    except Exception as error:
+        app.logger.warning(
+            "No se pudo resolver el nombre público de un comercio para Beneficios: %s",
+            type(error).__name__,
+        )
+    return None
 
 
 def _whatsapp_beneficio_publico(comercio_id, mensaje):
@@ -5235,6 +5447,12 @@ app.register_blueprint(
         lambda: _servicio_beneficios,
         _comercio_beneficios_sesion,
         _csrf_beneficios_token,
+        lambda comercio_id: bool(
+            (lambda comercio: comercio and comercio.get("tienda_externa_habilitada")
+             and comercio.get("tienda_externa_url"))(
+                _comercio_configuracion_externa_actual()
+            )
+        ),
     )
 )
 app.register_blueprint(
@@ -5243,8 +5461,70 @@ app.register_blueprint(
         _csrf_beneficios_token,
         _whatsapp_beneficio_publico,
         lambda comercio_id: _cargar_comercio_publico(comercio_id) is not None,
+        _titulo_visible_beneficio_publico,
+        _nombre_comercio_beneficio_publico,
     )
 )
+
+
+def _comercio_configuracion_externa_actual():
+    comercio_sesion = session.get("comercio") or {}
+    comercio_id = uuid_o_none(comercio_sesion.get("id"))
+    if not comercio_id:
+        return None
+    consulta = supabase_admin.table("comercios").select(
+        "id,user_id,activo,tienda_externa_habilitada,tienda_externa_url"
+    ).eq("id", comercio_id)
+    if _modo_gestor_activo():
+        if str(session.get("gestor_comercio_id")) != str(comercio_id):
+            return None
+    else:
+        user_id = session.get("user_id")
+        if not user_id:
+            return None
+        consulta = consulta.eq("user_id", user_id)
+    filas = consulta.limit(1).execute().data or []
+    if not filas or filas[0].get("activo") is False:
+        return None
+    return filas[0]
+
+
+@app.route("/panel/tienda-externa", methods=["POST"])
+def guardar_tienda_externa():
+    try:
+        comercio = _comercio_configuracion_externa_actual()
+    except Exception as error:
+        print("ERROR leyendo comercio para tienda externa:", type(error), error, flush=True)
+        comercio = None
+    if not comercio:
+        return redirect(url_for("login"))
+    csrf_esperado = str(session.get("csrf_beneficios") or "")
+    csrf_recibido = str(request.form.get("csrf_token") or "")
+    if not csrf_esperado or not csrf_recibido or not secrets.compare_digest(csrf_esperado, csrf_recibido):
+        return "Solicitud inválida.", 403
+    regreso = str(request.form.get("regreso") or "panel").strip()
+    destino = "gastronomia.configuracion_gastronomia" if regreso == "gastronomia" else "panel"
+    habilitada = request.form.get("tienda_externa_habilitada") == "1"
+    enlace_recibido = str(request.form.get("tienda_externa_url") or "").strip()
+    try:
+        enlace = normalizar_enlace_externo(enlace_recibido) if enlace_recibido else None
+        if habilitada and not enlace:
+            raise EnlaceExternoInvalido("Ingresá el enlace de tu tienda o menú.")
+    except EnlaceExternoInvalido as error:
+        return redirect(url_for(destino, tienda_externa_error=str(error)) + "#tienda-online")
+    datos = {"tienda_externa_habilitada": habilitada, "tienda_externa_url": enlace}
+    try:
+        (supabase_admin.table("comercios").update(datos)
+            .eq("id", comercio["id"]).execute())
+    except Exception as error:
+        print("ERROR guardando tienda externa:", type(error), error, flush=True)
+        return redirect(url_for(destino, tienda_externa_error="No se pudo guardar la configuración.") + "#tienda-online")
+    comercio_sesion = session.get("comercio")
+    if isinstance(comercio_sesion, dict):
+        comercio_sesion.update(datos)
+        session["comercio"] = comercio_sesion
+        session.modified = True
+    return redirect(url_for(destino, tienda_externa_ok="1") + "#tienda-online")
 
 
 @app.route("/panel", methods=["GET", "POST"])
@@ -5254,8 +5534,6 @@ def panel():
 
     if not user_id:
         return redirect(url_for("login"))
-
-    _csrf_estado_publicacion_token()
 
     comercio = session.get("comercio") or comercio_default()
     publicaciones = []
@@ -7903,145 +8181,6 @@ def eliminar_lista_buscable(lista_id):
     return redirect(url_for("panel") + "?lista_eliminada=1#listas")
 
 
-# PAUSAR O ACTIVAR PUBLICACIÓN
-@app.post("/publicacion/<publicacion_id>/estado")
-def cambiar_estado_publicacion(publicacion_id):
-    user_id = _user_id_panel_efectivo()
-
-    if not user_id:
-        return redirect(url_for("login"))
-
-    if not _csrf_estado_publicacion_valido():
-        return "Solicitud inválida.", 400
-
-    try:
-        uuid.UUID(str(publicacion_id))
-    except (ValueError, TypeError, AttributeError):
-        return redirect(
-            url_for("panel", publicacion_estado_error="id_invalido")
-            + "#mis-publicaciones"
-        )
-
-    accion = str(request.form.get("accion") or "").strip().lower()
-    if accion not in {"pausar", "activar"}:
-        return redirect(
-            url_for("panel", publicacion_estado_error="accion_invalida")
-            + "#mis-publicaciones"
-        )
-
-    try:
-        comercio_res = (
-            supabase_admin
-            .table("comercios")
-            .select("id,user_id,activo,plan")
-            .eq("user_id", user_id)
-            .limit(1)
-            .execute()
-        )
-        comercios = comercio_res.data or []
-
-        if not comercios or comercios[0].get("activo") is False:
-            return redirect(url_for("login"))
-
-        comercio = comercios[0]
-        comercio_id = comercio.get("id")
-
-        publicacion_res = (
-            supabase_admin
-            .table("publicaciones")
-            .select(
-                "id,comercio_id,activa,eliminada,estado_revision,"
-                "ocultada_por_moderacion"
-            )
-            .eq("id", publicacion_id)
-            .eq("comercio_id", comercio_id)
-            .limit(1)
-            .execute()
-        )
-        publicaciones = publicacion_res.data or []
-
-        if not publicaciones or publicaciones[0].get("eliminada") is True:
-            return redirect(
-                url_for("panel", publicacion_estado_error="no_encontrada")
-                + "#mis-publicaciones"
-            )
-
-        publicacion = publicaciones[0]
-        activar = accion == "activar"
-
-        if activar:
-            estado_revision = str(
-                publicacion.get("estado_revision") or ""
-            ).strip().lower()
-            oculta_por_moderacion = (
-                publicacion.get("ocultada_por_moderacion") is True
-                or estado_revision == "oculta"
-            )
-            pendiente_en_modo_seguro = (
-                estado_revision == "pendiente"
-                and obtener_modo_moderacion_publicaciones() == "segura"
-            )
-
-            if oculta_por_moderacion or pendiente_en_modo_seguro:
-                return redirect(
-                    url_for("panel", publicacion_estado_error="moderacion")
-                    + "#mis-publicaciones"
-                )
-
-            activas_res = (
-                supabase_admin
-                .table("publicaciones")
-                .select("id,activa,eliminada")
-                .eq("comercio_id", comercio_id)
-                .execute()
-            )
-            cantidad_activas = contar_publicaciones_activas(
-                activas_res.data or []
-            )
-
-            if cantidad_activas >= limite_publicaciones_por_plan(comercio):
-                return redirect(
-                    url_for("panel", publicacion_estado_error="limite_plan")
-                    + "#mis-publicaciones"
-                )
-
-        cambios = {
-            "activa": activar,
-            "activa_solicitada": activar,
-            "pausada_por_limite_plan": False,
-        }
-
-        (
-            supabase_admin
-            .table("publicaciones")
-            .update(cambios)
-            .eq("id", publicacion_id)
-            .eq("comercio_id", comercio_id)
-            .execute()
-        )
-        invalidar_cache_publicaciones_portada()
-
-        return redirect(
-            url_for(
-                "panel",
-                publicacion_estado=("activa" if activar else "pausada"),
-            )
-            + "#mis-publicaciones"
-        )
-
-    except Exception as error:
-        print(
-            "ERROR CAMBIANDO ESTADO DE PUBLICACIÓN:",
-            type(error),
-            error,
-            flush=True,
-        )
-        return redirect(
-            url_for("panel", publicacion_estado_error="servidor")
-            + "#mis-publicaciones"
-        )
-
-
 # ELIMINAR PUBLICACIÓN COMPLETA
 @app.route("/publicacion/eliminar/<publicacion_id>", methods=["POST"])
 def eliminar_publicacion(publicacion_id):
@@ -8234,7 +8373,7 @@ def detalle(publicacion_id):
             comercio_res = (
                 supabase_admin
                 .table("comercios")
-                .select("id,nombre_negocio,direccion,direccion_mostrar,venta_online,ciudad,categoria,whatsapp,activo")
+                .select("id,nombre_negocio,direccion,direccion_mostrar,venta_online,ciudad,categoria,whatsapp,activo,tienda_externa_habilitada,tienda_externa_url")
                 .eq("id", comercio_id)
                 .eq("activo", True)
                 .limit(1)
@@ -8245,6 +8384,14 @@ def detalle(publicacion_id):
 
             if comercios:
                 comercio = comercios[0]
+
+        comercio["tienda_externa_disponible"] = False
+        if comercio.get("tienda_externa_habilitada"):
+            try:
+                normalizar_enlace_externo(comercio.get("tienda_externa_url"))
+                comercio["tienda_externa_disponible"] = True
+            except EnlaceExternoInvalido:
+                pass
 
         if not _comercio_publico_habilitado(comercio):
             return redirect(url_for("inicio"))
@@ -8330,11 +8477,9 @@ def detalle(publicacion_id):
                     ZoneInfo(beneficio.zona_horaria)
                 )
                 condiciones.append(
-                    f"Hasta el {fecha_fin.strftime('%d/%m/%Y')}"
+                    f"Hasta el {fecha_fin.strftime('%d/%m/%Y a las %H:%M')} "
+                    f"({beneficio.zona_horaria})"
                 )
-
-                if beneficio.cupo_maximo is not None:
-                    condiciones.append("Cupo limitado")
 
                 ofertas_por_id.setdefault(
                     beneficio.id,
@@ -8342,6 +8487,10 @@ def detalle(publicacion_id):
                         "beneficio": beneficio,
                         "etiqueta": texto_etiqueta_beneficio(beneficio),
                         "condiciones": tuple(condiciones),
+                        "destino_comercio_url": url_for(
+                            "perfil_comercio",
+                            comercio_id=comercio_id,
+                        ),
                     },
                 )
 
@@ -8441,6 +8590,240 @@ def confirmar_carrito_comercio(comercio_id):
         db=supabase_admin,
         modulo_checker=modulo_activo,
     )
+
+    # Implementación V1 conservada temporalmente como referencia durante la
+    # etapa 2. La ejecución se delega al dominio transversal de pedidos.
+    comercio_uuid = uuid_o_none(comercio_id)
+    if not comercio_uuid:
+        return jsonify({
+            "ok": False,
+            "error": "El comercio no es válido.",
+        }), 400
+
+    if not modulo_activo(comercio_uuid, "carrito"):
+        return jsonify({
+            "ok": False,
+            "error": "Este comercio no tiene el carrito habilitado.",
+        }), 403
+
+    payload = request.get_json(silent=True) or {}
+    items_cliente = payload.get("items") or []
+    nombre_cliente = str(payload.get("nombre") or "").strip()[:100]
+    whatsapp_cliente_raw = str(payload.get("whatsapp") or "").strip()
+    entrega = str(payload.get("entrega") or "").strip().casefold()
+    pago = str(payload.get("pago") or "").strip().casefold()
+    observaciones = str(payload.get("observaciones") or "").strip()[:500]
+    paga_con_raw = payload.get("paga_con")
+
+    if not nombre_cliente:
+        return jsonify({"ok": False, "error": "Ingresá tu nombre."}), 400
+
+    whatsapp_cliente = limpiar_numero_whatsapp(whatsapp_cliente_raw)
+    digitos_cliente = "".join(
+        caracter for caracter in whatsapp_cliente_raw if caracter.isdigit()
+    )
+    if not whatsapp_cliente or len(digitos_cliente) < 10:
+        return jsonify({
+            "ok": False,
+            "error": "Ingresá un WhatsApp válido con característica.",
+        }), 400
+
+    # Los comercios comunes todavía no tienen configuración persistida
+    # de delivery. V1 sólo permite Retiro para no inventar esa capacidad.
+    if entrega != "retiro":
+        return jsonify({
+            "ok": False,
+            "error": "Por ahora este comercio sólo admite Retiro.",
+        }), 400
+
+    if pago not in {"efectivo", "transferencia"}:
+        return jsonify({
+            "ok": False,
+            "error": "Elegí Efectivo o Transferencia.",
+        }), 400
+
+    if not isinstance(items_cliente, list) or not items_cliente:
+        return jsonify({"ok": False, "error": "El carrito está vacío."}), 400
+
+    if len(items_cliente) > 50:
+        return jsonify({
+            "ok": False,
+            "error": "El carrito contiene demasiados productos.",
+        }), 400
+
+    cantidades_por_id = {}
+    for item in items_cliente:
+        if not isinstance(item, dict):
+            return jsonify({
+                "ok": False,
+                "error": "El carrito contiene un producto inválido.",
+            }), 400
+
+        publicacion_id = uuid_o_none(item.get("id"))
+        cantidad_raw = item.get("cantidad")
+        try:
+            cantidad = int(cantidad_raw)
+            if (
+                isinstance(cantidad_raw, bool)
+                or Decimal(str(cantidad_raw)) != cantidad
+            ):
+                cantidad = 0
+        except (InvalidOperation, TypeError, ValueError):
+            cantidad = 0
+
+        if not publicacion_id or cantidad < 1 or cantidad > 99:
+            return jsonify({
+                "ok": False,
+                "error": "La cantidad de un producto no es válida.",
+            }), 400
+
+        clave_id = str(publicacion_id)
+        if clave_id in cantidades_por_id:
+            return jsonify({
+                "ok": False,
+                "error": "El carrito contiene un producto repetido.",
+            }), 400
+        cantidades_por_id[clave_id] = cantidad
+
+    try:
+        comercio_res = (
+            supabase_admin
+            .table("comercios")
+            .select("id,nombre_negocio,whatsapp,activo")
+            .eq("id", comercio_uuid)
+            .eq("activo", True)
+            .limit(1)
+            .execute()
+        )
+        comercios = comercio_res.data or []
+        if not comercios:
+            return jsonify({
+                "ok": False,
+                "error": "El comercio no está disponible.",
+            }), 404
+        comercio = comercios[0]
+
+        publicaciones_res = (
+            supabase_admin
+            .table("publicaciones")
+            .select(
+                "id,comercio_id,nombre,precio,activa,eliminada,"
+                "imagenes,imagen_principal,imagen_url"
+            )
+            .eq("comercio_id", comercio_uuid)
+            .in_("id", list(cantidades_por_id))
+            .execute()
+        )
+        publicaciones = publicaciones_res.data or []
+    except Exception as error:
+        print("ERROR CONFIRMANDO CARRITO COMERCIO:", error, flush=True)
+        return jsonify({
+            "ok": False,
+            "error": "No pudimos validar el carrito. Probá nuevamente.",
+        }), 500
+
+    publicaciones_por_id = {
+        str(publicacion.get("id")): publicacion
+        for publicacion in publicaciones
+        if publicacion.get("id")
+    }
+    if set(publicaciones_por_id) != set(cantidades_por_id):
+        return jsonify({
+            "ok": False,
+            "error": "Uno de los productos no pertenece a este comercio.",
+        }), 400
+
+    detalle_final = []
+    total = Decimal("0.00")
+    for publicacion_id, cantidad in cantidades_por_id.items():
+        publicacion = publicaciones_por_id[publicacion_id]
+        if str(publicacion.get("comercio_id")) != str(comercio_uuid):
+            return jsonify({
+                "ok": False,
+                "error": "Uno de los productos no pertenece a este comercio.",
+            }), 400
+        if (
+            publicacion.get("activa") is not True
+            or publicacion.get("eliminada") is True
+        ):
+            return jsonify({
+                "ok": False,
+                "error": "Uno de los productos ya no está disponible.",
+            }), 400
+
+        precio = precio_publicacion_comprable(publicacion.get("precio"))
+        if precio is None:
+            return jsonify({
+                "ok": False,
+                "error": "Uno de los productos no tiene un precio válido.",
+            }), 400
+
+        subtotal = precio * cantidad
+        total += subtotal
+        detalle_final.append({
+            "id": publicacion_id,
+            "nombre": str(publicacion.get("nombre") or "Producto"),
+            "precio": float(precio),
+            "cantidad": cantidad,
+            "subtotal": float(subtotal),
+            "imagen": imagen_principal_publicacion(publicacion),
+        })
+
+    paga_con = None
+    if pago == "efectivo" and paga_con_raw not in (None, ""):
+        paga_con = precio_publicacion_comprable(
+            normalizar_precio(paga_con_raw)
+        )
+        if paga_con is None or paga_con < total:
+            return jsonify({
+                "ok": False,
+                "error": "El importe con el que pagás es menor al total.",
+            }), 400
+
+    lineas = ["Pedido ClickLocal", ""]
+    for item in detalle_final:
+        lineas.append(
+            f'{item["nombre"]} x {item["cantidad"]} — '
+            f'{formatear_precio(item["subtotal"])}'
+        )
+    lineas.extend([
+        "",
+        "Total: " + formatear_precio(total),
+        "",
+        "Entrega: Retiro",
+        "Pago: " + ("Efectivo" if pago == "efectivo" else "Transferencia"),
+    ])
+    if paga_con is not None:
+        lineas.append("Paga con: " + formatear_precio(paga_con))
+        lineas.append("Cambio aproximado: " + formatear_precio(paga_con - total))
+    lineas.extend([
+        "",
+        "Cliente:",
+        nombre_cliente,
+        whatsapp_cliente_raw,
+    ])
+    if observaciones:
+        lineas.extend(["", "Observaciones:", observaciones])
+
+    texto_pedido = "\n".join(lineas)
+    whatsapp_url = construir_url_whatsapp(
+        comercio.get("whatsapp"),
+        texto_pedido,
+    )
+    if not whatsapp_url:
+        return jsonify({
+            "ok": False,
+            "error": "El comercio no tiene un WhatsApp válido configurado.",
+        }), 409
+
+    return jsonify({
+        "ok": True,
+        "items": detalle_final,
+        "total": float(total),
+        "total_mostrar": formatear_precio(total),
+        "texto_pedido": texto_pedido,
+        "whatsapp_url": whatsapp_url,
+    })
 
 
 
@@ -9855,7 +10238,7 @@ def admin_toggle_gastronomia(comercio_id):
         config_res = (
             supabase_admin
             .table("gastronomia_configuracion")
-            .select("comercio_id,activo,publicacion_autorizada_at")
+            .select("comercio_id,activo")
             .eq("comercio_id", comercio_id)
             .limit(1)
             .execute()
@@ -9880,10 +10263,6 @@ def admin_toggle_gastronomia(comercio_id):
             "activo": nuevo_estado,
         }
         if nuevo_estado:
-            if not configuraciones[0].get("publicacion_autorizada_at"):
-                actualizacion["publicacion_autorizada_at"] = (
-                    datetime.datetime.now(datetime.timezone.utc).isoformat()
-                )
             actualizacion.update({
                 "preview_token_hash": None,
                 "preview_token_created_at": None,
@@ -10892,6 +11271,8 @@ def admin():
 @admin_requerido
 def admin_comercios():
     error = None
+    pedidos_sin_verificar = None
+    pedidos_sin_verificar_error = None
     comercios_raw = []
     publicaciones_raw = []
     gastronomia_config_raw = []
@@ -10926,10 +11307,43 @@ def admin_comercios():
         gastronomia_config_raw,
     )
     ultimos_comercios = _ultimos_comercios_admin(comercios)
+
+    try:
+        respuesta_pedidos = (
+            supabase_admin
+            .rpc("resumen_admin_pedidos_sin_verificar")
+            .execute()
+        )
+        resumen_pedidos = respuesta_pedidos.data
+        if not isinstance(resumen_pedidos, dict):
+            raise ValueError("Respuesta administrativa inválida.")
+
+        por_comercio = resumen_pedidos.get("por_comercio")
+        if not isinstance(por_comercio, list):
+            raise ValueError("Desglose administrativo inválido.")
+
+        pedidos_sin_verificar = {
+            "pendientes_total": int(
+                resumen_pedidos.get("pendientes_total") or 0
+            ),
+            "antiguos_total": int(
+                resumen_pedidos.get("antiguos_total") or 0
+            ),
+            "por_comercio": por_comercio,
+        }
+    except (AttributeError, TypeError, ValueError) as excepcion:
+        pedidos_sin_verificar_error = str(excepcion)
+    except Exception:
+        pedidos_sin_verificar_error = (
+            "No se pudo consultar el resumen de pedidos."
+        )
+
     return render_template(
         "admin_comercios.html",
         comercios=comercios,
         ultimos_comercios=ultimos_comercios,
+        pedidos_sin_verificar=pedidos_sin_verificar,
+        pedidos_sin_verificar_error=pedidos_sin_verificar_error,
         error=error,
         admin_user=session.get("admin_user"),
         csrf_preview_admin=_csrf_preview_admin_token(),

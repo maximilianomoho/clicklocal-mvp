@@ -1693,25 +1693,9 @@
     </div>
 
 
-    {% if ofertas_beneficios_productos %}
-      <section class="beneficios-20-gastro" aria-labelledby="beneficios-gastro-titulo">
-        <div class="beneficios-20-gastro__cabecera">
-          <div>
-            <p>OFERTAS VIGENTES</p>
-            <h2 id="beneficios-gastro-titulo">Beneficios ClickLocal</h2>
-          </div>
-          <div class="beneficios-20-gastro__controles">
-            <button type="button" data-beneficios-gastro-anterior aria-label="Ver beneficios anteriores">&#8592;</button>
-            <button type="button" data-beneficios-gastro-siguiente aria-label="Ver más beneficios">&#8594;</button>
-          </div>
-        </div>
-        <div class="beneficios-20-gastro__carril" data-beneficios-gastro-carril>
-          {% for oferta in ofertas_beneficios_productos %}
-            {% include 'beneficios/_producto_gastronomico.html' %}
-          {% endfor %}
-        </div>
-      </section>
-    {% endif %}
+    {% with ofertas_beneficios_carrusel=ofertas_beneficios_galeria, beneficios_carrusel_id='beneficios-gastro-titulo', beneficios_carrusel_clase='beneficios-carrusel--gastronomia' %}
+      {% include 'beneficios/_carrusel.html' %}
+    {% endwith %}
 
 
     <!-- =====================================================
@@ -1857,10 +1841,7 @@
             <a
               class="comercio-card"
               data-gastro-search="{{ comercio.busqueda_texto | e }}"
-              href="{{ url_for(
-                'gastronomia.comercio_gastronomico',
-                comercio_id=comercio.id
-              ) }}"
+              href="{{ comercio.destino_publico_url }}"
             >
 
               <div class="comercio-foto">

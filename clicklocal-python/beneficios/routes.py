@@ -1,23 +1,27 @@
 """Rutas administrativas y públicas de Beneficios 2.0."""
 
 from collections.abc import Callable
-from datetime import datetime, time
+from datetime import datetime, time, timezone
 from decimal import Decimal, InvalidOperation
 from secrets import compare_digest
 from uuid import uuid4
 
-from flask import Blueprint, jsonify, request, session
+from flask import Blueprint, jsonify, redirect, request, session
 
 from .errors import (
+    BeneficioActivoExistenteError,
     BeneficioNoEncontradoError,
+    BeneficioNoVigenteError,
     BeneficiosError,
     CodigoInvalidoError,
+    LimiteBeneficiosExternosError,
     ValidacionBeneficioError,
 )
 from .identity import resolver_idempotencia_beneficio, resolver_identidad_consumidor
+from .rules import esta_dentro_de_condiciones
 from .services import ServicioBeneficios
 from .types import (
-    Beneficio, MetodoUtilizacion, ObjetivoBeneficio, TemaEtiqueta,
+    Beneficio, FormaPagoBeneficio, MetodoUtilizacion, ModalidadBeneficio, ObjetivoBeneficio, TemaEtiqueta,
     SolicitudCodigo, TipoDescuento, TipoObjetivo,
 )
 
@@ -26,6 +30,8 @@ def crear_blueprint_administracion_beneficios(
     obtener_servicio: Callable[[], ServicioBeneficios],
     obtener_comercio_id: Callable[[], str | None],
     obtener_csrf_esperado: Callable[[], str],
+    comercio_externo_habilitado: Callable[[str], bool] | None = None,
+    codigos_habilitados: bool = False,
 ) -> Blueprint:
     """Expone creación y canje administrativo; no registra rutas públicas."""
     blueprint = Blueprint("beneficios_admin", __name__)
@@ -49,9 +55,15 @@ def crear_blueprint_administracion_beneficios(
                 comercio_id=str(comercio_id),
             )
             creado = obtener_servicio().crear_para_publicacion(beneficio)
-            return jsonify({"ok": True, "beneficio": _beneficio_json(creado)}), 201
+            return jsonify({
+                "ok": True,
+                "beneficio": _beneficio_json(creado),
+                "mensaje": "Beneficio creado correctamente.",
+            }), 201
         except ValidacionBeneficioError as error:
             return jsonify({"ok": False, "mensaje": error.mensaje_publico}), 400
+        except BeneficioActivoExistenteError as error:
+            return jsonify({"ok": False, "mensaje": error.mensaje_publico}), 409
         except BeneficioNoEncontradoError as error:
             return jsonify({"ok": False, "mensaje": error.mensaje_publico}), 404
         except BeneficiosError as error:
@@ -80,11 +92,51 @@ def crear_blueprint_administracion_beneficios(
             return jsonify({
                 "ok": True,
                 "beneficio": _beneficio_json(creado),
+                "mensaje": "Beneficio creado correctamente.",
+            }), 201
+        except ValidacionBeneficioError as error:
+            return jsonify({"ok": False, "mensaje": error.mensaje_publico}), 400
+        except BeneficioActivoExistenteError as error:
+            return jsonify({"ok": False, "mensaje": error.mensaje_publico}), 409
+        except BeneficioNoEncontradoError as error:
+            return jsonify({"ok": False, "mensaje": error.mensaje_publico}), 404
+        except BeneficiosError as error:
+            return jsonify({"ok": False, "mensaje": error.mensaje_publico}), 503
+
+    @blueprint.post("/panel/gastronomia/beneficios-externos")
+    def crear_oferta_gastronomica_externa():
+        comercio_id, error = _autorizar_canje(
+            obtener_comercio_id, obtener_csrf_esperado,
+        )
+        if error is not None:
+            return error
+        try:
+            if (
+                comercio_externo_habilitado is None
+                or not comercio_externo_habilitado(comercio_id)
+            ):
+                raise BeneficioNoEncontradoError(comercio_id)
+            datos = dict(request.get_json(silent=True) or {})
+            datos["metodos"] = [MetodoUtilizacion.WHATSAPP.value]
+            beneficio = _beneficio_desde_json(
+                datos,
+                objetivo=ObjetivoBeneficio(TipoObjetivo.COMERCIO, comercio_id),
+                comercio_id=comercio_id,
+            )
+            if not beneficio.oferta_externa:
+                raise ValidacionBeneficioError("la oferta externa no es válida")
+            creado = obtener_servicio().crear_para_comercio(beneficio)
+            return jsonify({
+                "ok": True,
+                "beneficio": _beneficio_json(creado),
+                "mensaje": "Oferta externa creada correctamente.",
             }), 201
         except ValidacionBeneficioError as error:
             return jsonify({"ok": False, "mensaje": error.mensaje_publico}), 400
         except BeneficioNoEncontradoError as error:
             return jsonify({"ok": False, "mensaje": error.mensaje_publico}), 404
+        except LimiteBeneficiosExternosError as error:
+            return jsonify({"ok": False, "mensaje": error.mensaje_publico}), 409
         except BeneficiosError as error:
             return jsonify({"ok": False, "mensaje": error.mensaje_publico}), 503
 
@@ -114,12 +166,19 @@ def crear_blueprint_administracion_beneficios(
             return error
         datos = request.get_json(silent=True) or {}
         try:
+            servicio = obtener_servicio()
+            obtener_detalle = getattr(servicio, "obtener_detalle", None)
+            actual = obtener_detalle(beneficio_id) if obtener_detalle else None
+            if actual is not None and actual.oferta_externa:
+                datos = dict(datos)
+                datos["oferta_externa"] = True
+                datos["metodos"] = [MetodoUtilizacion.WHATSAPP.value]
             beneficio = _beneficio_desde_json(
                 datos,
                 objetivo=_objetivo_desde_json(datos),
                 comercio_id=comercio_id,
             )
-            editado = obtener_servicio().editar_del_comercio(
+            editado = servicio.editar_del_comercio(
                 beneficio_id,
                 comercio_id,
                 beneficio,
@@ -127,7 +186,7 @@ def crear_blueprint_administracion_beneficios(
             return jsonify({
                 "ok": True,
                 "beneficio": _beneficio_json(editado),
-                "mensaje": "Oferta actualizada sin alterar su historial.",
+                "mensaje": "Beneficio actualizado correctamente.",
             })
         except ValidacionBeneficioError as error:
             return jsonify({"ok": False, "mensaje": error.mensaje_publico}), 400
@@ -152,7 +211,7 @@ def crear_blueprint_administracion_beneficios(
             return jsonify({
                 "ok": True,
                 "beneficio": _beneficio_json(desactivado),
-                "mensaje": "Oferta desactivada.",
+                "mensaje": "Beneficio eliminado correctamente.",
             })
         except BeneficioNoEncontradoError as error:
             return jsonify({"ok": False, "mensaje": error.mensaje_publico}), 404
@@ -161,6 +220,8 @@ def crear_blueprint_administracion_beneficios(
 
     @blueprint.post("/panel/beneficios/codigos/validar")
     def validar_codigo():
+        if not codigos_habilitados:
+            return _respuesta_codigos_desactivados()
         comercio_id, error = _autorizar_canje(
             obtener_comercio_id,
             obtener_csrf_esperado,
@@ -187,6 +248,8 @@ def crear_blueprint_administracion_beneficios(
 
     @blueprint.post("/panel/beneficios/codigos/consumir")
     def consumir_codigo():
+        if not codigos_habilitados:
+            return _respuesta_codigos_desactivados()
         comercio_id, error = _autorizar_canje(
             obtener_comercio_id,
             obtener_csrf_esperado,
@@ -258,13 +321,90 @@ def crear_blueprint_publico_beneficios(
     obtener_csrf_esperado: Callable[[], str],
     construir_whatsapp: Callable[[str, str], str],
     comercio_publico_habilitado: Callable[[str], bool],
+    resolver_titulo_visible: Callable[[Beneficio], str | None] | None = None,
+    resolver_nombre_comercio: Callable[[str], str | None] | None = None,
+    codigos_habilitados: bool = False,
 ) -> Blueprint:
     """Emite códigos; mostrar o compartir nunca los consume."""
 
     blueprint = Blueprint("beneficios_publico", __name__)
 
+    @blueprint.get("/beneficios/<beneficio_id>/solicitar-whatsapp")
+    def solicitar_por_whatsapp(beneficio_id: str):
+        """Abre una solicitud directa de la oferta sin emitir códigos."""
+
+        try:
+            beneficio = obtener_servicio().obtener_detalle(beneficio_id)
+            if not comercio_publico_habilitado(beneficio.comercio_id):
+                raise BeneficioNoEncontradoError()
+            if (
+                not beneficio.activo
+                or not esta_dentro_de_condiciones(
+                    beneficio,
+                    datetime.now(timezone.utc),
+                )
+            ):
+                raise BeneficioNoVigenteError(beneficio.id)
+            if not beneficio.modalidades.intersection({
+                ModalidadBeneficio.DELIVERY,
+                ModalidadBeneficio.RETIRO,
+            }):
+                raise ValidacionBeneficioError(
+                    "La promoción no admite solicitudes por WhatsApp."
+                )
+
+            titulo_visible = beneficio.titulo
+            if resolver_titulo_visible is not None:
+                try:
+                    titulo_resuelto = str(
+                        resolver_titulo_visible(beneficio) or ""
+                    ).strip()
+                except Exception:
+                    titulo_resuelto = ""
+                if titulo_resuelto:
+                    titulo_visible = titulo_resuelto
+
+            nombre_comercio = ""
+            if resolver_nombre_comercio is not None:
+                try:
+                    nombre_comercio = str(
+                        resolver_nombre_comercio(beneficio.comercio_id) or ""
+                    ).strip()
+                except Exception:
+                    nombre_comercio = ""
+
+            if nombre_comercio:
+                mensaje = (
+                    f"Hola, quiero solicitar en {nombre_comercio} la oferta "
+                    f"ClickLocal {titulo_visible}."
+                )
+            else:
+                mensaje = (
+                    f"Hola, quiero solicitar la oferta ClickLocal "
+                    f"{titulo_visible}."
+                )
+            whatsapp_url = construir_whatsapp(beneficio.comercio_id, mensaje)
+            if not whatsapp_url:
+                raise ValidacionBeneficioError(
+                    "El comercio no tiene WhatsApp disponible."
+                )
+            return redirect(whatsapp_url)
+        except BeneficioNoEncontradoError as error:
+            return jsonify({"ok": False, "mensaje": error.mensaje_publico}), 404
+        except ValidacionBeneficioError as error:
+            return jsonify({"ok": False, "mensaje": error.mensaje_publico}), 400
+        except BeneficiosError as error:
+            return jsonify({"ok": False, "mensaje": error.mensaje_publico}), 409
+        except Exception:
+            return jsonify({
+                "ok": False,
+                "mensaje": "Beneficios no está disponible temporalmente.",
+            }), 503
+
     @blueprint.post("/beneficios/<beneficio_id>/codigo")
     def obtener_codigo(beneficio_id: str):
+        if not codigos_habilitados:
+            return _respuesta_codigos_desactivados()
         esperado = str(obtener_csrf_esperado() or "")
         recibido = str(request.headers.get("X-CSRF-Token") or "")
         if not esperado or not recibido or not compare_digest(esperado, recibido):
@@ -285,10 +425,34 @@ def crear_blueprint_publico_beneficios(
                 consumidor_id=identidad.consumidor_id,
                 idempotency_key=idempotencia,
             ))
-            mensaje = (
-                f"Hola, quiero usar el beneficio {beneficio.titulo}. "
-                f"Mi código ClickLocal es {emitido.codigo}."
-            )
+            titulo_visible = beneficio.titulo
+            if resolver_titulo_visible is not None:
+                try:
+                    titulo_resuelto = str(
+                        resolver_titulo_visible(beneficio) or ""
+                    ).strip()
+                except Exception:
+                    titulo_resuelto = ""
+                if titulo_resuelto:
+                    titulo_visible = titulo_resuelto
+            nombre_comercio = ""
+            if resolver_nombre_comercio is not None:
+                try:
+                    nombre_comercio = str(
+                        resolver_nombre_comercio(beneficio.comercio_id) or ""
+                    ).strip()
+                except Exception:
+                    nombre_comercio = ""
+            if nombre_comercio:
+                mensaje = (
+                    f"Hola, quiero usar en {nombre_comercio} el beneficio "
+                    f"{titulo_visible}. Mi código ClickLocal es {emitido.codigo}."
+                )
+            else:
+                mensaje = (
+                    f"Hola, quiero usar el beneficio {titulo_visible}. "
+                    f"Mi código ClickLocal es {emitido.codigo}."
+                )
             whatsapp_url = construir_whatsapp(
                 beneficio.comercio_id,
                 mensaje,
@@ -301,7 +465,7 @@ def crear_blueprint_publico_beneficios(
                     if emitido.vence_en is not None
                     else None
                 ),
-                "titulo": beneficio.titulo,
+                "titulo": titulo_visible,
                 "whatsapp_url": whatsapp_url or None,
                 "permite_presentar": True,
             })
@@ -318,6 +482,13 @@ def crear_blueprint_publico_beneficios(
             }), 503
 
     return blueprint
+
+
+def _respuesta_codigos_desactivados():
+    return jsonify({
+        "ok": False,
+        "mensaje": "La emisión y el canje de códigos están desactivados.",
+    }), 410
 
 
 def _objetivo_desde_json(datos) -> ObjetivoBeneficio:
@@ -352,9 +523,29 @@ def _beneficio_desde_json(
         valor = None if valor_crudo in (None, "") else Decimal(str(valor_crudo))
         cupo_crudo = datos.get("cupo_maximo")
         cupo = None if cupo_crudo in (None, "") else int(cupo_crudo)
-        metodos = tuple(datos.get("metodos") or ())
-        if metodos != (MetodoUtilizacion.WHATSAPP.value,):
-            raise ValidacionBeneficioError("sólo WhatsApp puede configurarse en esta etapa")
+        metodos_crudos = datos.get("metodos", [MetodoUtilizacion.WHATSAPP.value])
+        if not isinstance(metodos_crudos, list):
+            raise ValidacionBeneficioError("los métodos históricos no son válidos")
+        metodos = frozenset(MetodoUtilizacion(str(item)) for item in metodos_crudos)
+        modalidades_crudas = datos.get("modalidades") if "modalidades" in datos else [
+            item.value for item in ModalidadBeneficio
+        ]
+        if not isinstance(modalidades_crudas, list):
+            raise ValidacionBeneficioError("las modalidades no son válidas")
+        modalidades = frozenset(ModalidadBeneficio(str(item)) for item in modalidades_crudas)
+        if not modalidades:
+            raise ValidacionBeneficioError("debe habilitarse al menos una modalidad")
+        formas_pago_crudas = datos.get("formas_pago") if "formas_pago" in datos else [
+            FormaPagoBeneficio.EFECTIVO.value,
+            FormaPagoBeneficio.TRANSFERENCIA.value,
+        ]
+        if not isinstance(formas_pago_crudas, list):
+            raise ValidacionBeneficioError("las formas de pago no son válidas")
+        formas_pago = frozenset(
+            FormaPagoBeneficio(str(item)) for item in formas_pago_crudas
+        )
+        if not formas_pago:
+            raise ValidacionBeneficioError("debe habilitarse al menos una forma de pago")
         dias_modo = str(datos.get("dias_modo") or "")
         if dias_modo == "todos":
             dias = frozenset(range(7))
@@ -390,7 +581,20 @@ def _beneficio_desde_json(
             maximo_unidades_codigo=int(datos.get("maximo_unidades_codigo", 1)),
             mostrar_codigos_restantes=bool(datos.get("mostrar_codigos_restantes")),
             tema_etiqueta=TemaEtiqueta(str(datos.get("tema_etiqueta") or "")),
-            metodos=frozenset({MetodoUtilizacion.WHATSAPP}),
+            metodos=metodos,
+            modalidades=modalidades,
+            formas_pago=formas_pago,
+            hasta_agotar_stock=_booleano(datos, "hasta_agotar_stock", False),
+            mostrar_cuenta_regresiva=_booleano(
+                datos, "mostrar_cuenta_regresiva", False
+            ),
+            oferta_externa=_booleano(datos, "oferta_externa", False),
+            oferta_imagen_url=(str(datos.get("oferta_imagen_url") or "").strip() or None),
+            oferta_nombre=(str(datos.get("oferta_nombre") or "").strip() or None),
+            oferta_precio_original=(
+                None if datos.get("oferta_precio_original") in (None, "")
+                else Decimal(str(datos.get("oferta_precio_original")))
+            ),
         )
     except ValidacionBeneficioError:
         raise
@@ -407,6 +611,13 @@ def _fecha(valor) -> datetime:
 
 def _hora(valor) -> time | None:
     return None if valor in (None, "") else time.fromisoformat(str(valor))
+
+
+def _booleano(datos, campo: str, predeterminado: bool) -> bool:
+    valor = datos.get(campo, predeterminado)
+    if not isinstance(valor, bool):
+        raise ValidacionBeneficioError(f"{campo} debe ser booleano")
+    return valor
 
 
 def _beneficio_json(beneficio: Beneficio) -> dict[str, object]:
@@ -439,7 +650,19 @@ def _beneficio_json(beneficio: Beneficio) -> dict[str, object]:
         "maximo_unidades_codigo": beneficio.maximo_unidades_codigo,
         "mostrar_codigos_restantes": beneficio.mostrar_codigos_restantes,
         "tema_etiqueta": beneficio.tema_etiqueta.value,
-        "metodos": [MetodoUtilizacion.WHATSAPP.value],
+        "metodos": sorted(item.value for item in beneficio.metodos),
+        "modalidades": sorted(item.value for item in beneficio.modalidades),
+        "formas_pago": sorted(item.value for item in beneficio.formas_pago),
+        "hasta_agotar_stock": beneficio.hasta_agotar_stock,
+        "mostrar_cuenta_regresiva": beneficio.mostrar_cuenta_regresiva,
+        "oferta_externa": beneficio.oferta_externa,
+        "oferta_imagen_url": beneficio.oferta_imagen_url,
+        "oferta_nombre": beneficio.oferta_nombre,
+        "oferta_precio_original": (
+            str(beneficio.oferta_precio_original)
+            if beneficio.oferta_precio_original is not None else None
+        ),
+        "zona_horaria": beneficio.zona_horaria,
         "activo": beneficio.activo,
         "etiqueta": texto_etiqueta(beneficio),
     }

@@ -14,29 +14,70 @@
         {% if ofertas_beneficios|length > 1 %}
           <label class="beneficios-20-publico__selector"><span>Elegir promoción</span>
             <select data-beneficios-selector>
-              {% for oferta in ofertas_beneficios %}<option value="{{ loop.index0 }}">{{ oferta.etiqueta }} · {{ oferta.beneficio.titulo }}</option>{% endfor %}
+              {% for oferta in ofertas_beneficios %}<option value="{{ loop.index0 }}">{{ oferta.titulo_visible | default(oferta.beneficio.titulo, true) }}</option>{% endfor %}
             </select>
           </label>
         {% endif %}
         {% for oferta in ofertas_beneficios %}
           <article class="beneficios-20-publico__tarjeta" data-beneficio
             data-beneficio-indice="{{ loop.index0 }}"
-            data-endpoint="/beneficios/{{ oferta.beneficio.id }}/codigo"
-            data-csrf="{{ csrf_beneficios }}" {% if not loop.first %}hidden{% endif %}>
+            data-vigente-hasta="{{ oferta.beneficio.vigente_hasta.isoformat() }}"
+            data-zona-horaria="{{ oferta.beneficio.zona_horaria }}"
+            {% if not loop.first %}hidden{% endif %}>
             <span class="beneficios-20-publico__etiqueta">{{ oferta.etiqueta }}</span>
-            <h2>{{ oferta.beneficio.titulo }}</h2>
+            {% set titulo_modal = oferta.titulo_visible | default(oferta.beneficio.titulo, true) %}
+            <h2>{% if titulo_modal.startswith(oferta.etiqueta) %}{{ titulo_modal | replace(oferta.etiqueta, '', 1) | trim | replace('en ', '', 1) | trim }}{% else %}{{ titulo_modal }}{% endif %}</h2>
             {% if oferta.beneficio.detalle_promocion %}<p class="beneficios-20-publico__detalle">{{ oferta.beneficio.detalle_promocion }}</p>{% endif %}
-            <ul>{% for condicion in oferta.condiciones %}<li>{{ condicion }}</li>{% endfor %}</ul>
-            <button type="button" class="beneficios-20-publico__obtener">Obtener código</button>
-            <p class="beneficios-20-publico__estado" role="status" aria-live="polite"></p>
-            <div class="beneficios-20-publico__cupon" hidden>
-              <p>Tu código individual</p><strong class="beneficios-20-publico__codigo"></strong>
-              <p class="beneficios-20-publico__vencimiento"></p>
-              <button type="button" class="beneficios-20-publico__copiar">Copiar código</button>
-              <a class="beneficios-20-publico__enviar" target="_blank" rel="noopener noreferrer" hidden>Enviar por WhatsApp</a>
-              <p class="beneficios-20-publico__presencial" hidden>Mostrá este código en el comercio para usar el beneficio.</p>
-              <small>Obtenerlo o enviarlo no significa que el cupón haya sido utilizado.</small>
+            <div class="beneficios-20-publico__informacion">
+              <section class="beneficios-20-publico__bloque" aria-label="Condiciones de la promoción">
+                <h3>Condiciones de la promoción</h3>
+                <ul>
+                  {% for condicion in oferta.condiciones %}
+                    {% if condicion != 'Cupo limitado' and not condicion.startswith('Hasta el ') %}<li>{{ condicion }}</li>{% endif %}
+                  {% endfor %}
+                </ul>
+              </section>
+              <section class="beneficios-20-publico__bloque" aria-label="Modalidades habilitadas">
+                <h3>Modalidades</h3>
+                <p>
+                {% for modalidad in oferta.beneficio.modalidades %}
+                  {{ {'delivery': 'Delivery', 'retiro': 'Retiro en el comercio', 'presencial': 'Consumo o compra presencial'}[modalidad.value] }}{% if not loop.last %}, {% endif %}
+                {% endfor %}
+                </p>
+              </section>
+              <section class="beneficios-20-publico__bloque" aria-label="Formas de pago habilitadas">
+                <h3>Formas de pago</h3>
+                <p>
+                {% for forma in oferta.beneficio.formas_pago %}
+                  {{ {'efectivo': 'Efectivo', 'transferencia': 'Transferencia', 'debito': 'Débito', 'credito': 'Crédito'}[forma.value] }}{% if not loop.last %}, {% endif %}
+                {% endfor %}
+                </p>
+              </section>
+              {% if oferta.beneficio.hasta_agotar_stock %}<p class="beneficios-20-publico__stock">Hasta agotar stock</p>{% endif %}
             </div>
+            <div class="beneficios-20-publico__tiempo">
+              {% if oferta.beneficio.mostrar_cuenta_regresiva %}
+                <p class="beneficios-20-publico__cuenta" data-beneficios-cuenta-regresiva role="status">Calculando tiempo restante…</p>
+              {% endif %}
+              <p class="beneficios-20-publico__vigencia" data-beneficios-vigencia></p>
+            </div>
+            <div class="beneficios-20-publico__acciones">
+              <button type="button" class="beneficios-20-publico__cancelar"
+                data-beneficios-modal-cerrar>Cancelar</button>
+              <a class="beneficios-20-publico__ver-comercio"
+                href="{{ oferta.destino_comercio_url }}">Ver comercio</a>
+              {% set modalidades = oferta.beneficio.modalidades | map(attribute='value') | list %}
+              {% if 'delivery' in modalidades or 'retiro' in modalidades %}
+                <a class="beneficios-20-publico__whatsapp"
+                  data-beneficios-accion target="_blank" rel="noopener noreferrer"
+                  href="/beneficios/{{ oferta.beneficio.id }}/solicitar-whatsapp">Solicitar por WhatsApp</a>
+              {% endif %}
+              {% if 'presencial' in modalidades %}
+                <button type="button" class="beneficios-20-publico__presentar"
+                  data-beneficios-accion data-beneficios-presentar>Mostrar oferta en el comercio</button>
+              {% endif %}
+            </div>
+            <p class="beneficios-20-publico__estado" role="status" aria-live="polite"></p>
           </article>
         {% endfor %}
       </div>

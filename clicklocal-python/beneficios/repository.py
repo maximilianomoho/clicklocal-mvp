@@ -15,12 +15,15 @@ from psycopg.errors import RaiseException
 from psycopg.rows import dict_row
 
 from .errors import (
+    BeneficioActivoExistenteError,
     CodigoInvalidoError,
+    LimiteBeneficiosExternosError,
     PersistenciaBeneficiosError,
     PersistenciaNoConfiguradaError,
 )
 from .types import (
-    Beneficio, CodigoBeneficio, ConsultaBeneficios, MetodoUtilizacion,
+    Beneficio, CodigoBeneficio, ConsultaBeneficios, FormaPagoBeneficio, MetodoUtilizacion,
+    ModalidadBeneficio,
     ObjetivoBeneficio, SolicitudCodigo, TemaEtiqueta, TipoDescuento, TipoObjetivo,
     ValidacionCodigo,
 )
@@ -32,6 +35,8 @@ class RepositorioBeneficios(Protocol):
     def publicacion_pertenece_a_comercio(self, publicacion_id: str, comercio_id: str) -> bool: ...
     def objetivo_pertenece_a_comercio(self, objetivo: ObjetivoBeneficio, comercio_id: str) -> bool: ...
     def crear_beneficio(self, beneficio: Beneficio) -> Beneficio: ...
+    def crear_beneficio_externo_limitado(self, beneficio: Beneficio, limite: int = 6) -> Beneficio: ...
+    def crear_beneficio_unico(self, beneficio: Beneficio) -> Beneficio: ...
     def listar_por_comercio(self, comercio_id: str) -> tuple[Beneficio, ...]: ...
     def editar_beneficio(self, beneficio_id: str, beneficio: Beneficio) -> Beneficio | None: ...
     def desactivar_beneficio(self, beneficio_id: str, comercio_id: str) -> Beneficio | None: ...
@@ -61,6 +66,12 @@ class RepositorioBeneficiosNoConfigurado:
         self._pendiente()
 
     def crear_beneficio(self, beneficio: Beneficio) -> Beneficio:
+        self._pendiente()
+
+    def crear_beneficio_externo_limitado(self, beneficio: Beneficio, limite: int = 6) -> Beneficio:
+        self._pendiente()
+
+    def crear_beneficio_unico(self, beneficio: Beneficio) -> Beneficio:
         self._pendiente()
 
     def listar_por_comercio(self, comercio_id: str) -> tuple[Beneficio, ...]:
@@ -120,6 +131,33 @@ class RepositorioBeneficiosPostgresql:
         except Exception as error:
             raise PersistenciaBeneficiosError(str(error)) from error
 
+    def crear_beneficio_externo_limitado(self, beneficio: Beneficio, limite: int = 6) -> Beneficio:
+        clave = f"beneficios:externos:{beneficio.comercio_id}"
+        try:
+            with self._conectar() as conexion, conexion.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(
+                    "select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(%s, 0))",
+                    (clave,),
+                )
+                cursor.execute(
+                    """
+                    select count(*) as total
+                    from public.beneficios
+                    where comercio_id = %s
+                      and tipo_objetivo = 'comercio'
+                      and oferta_externa
+                      and activo
+                    """,
+                    (beneficio.comercio_id,),
+                )
+                if int(cursor.fetchone()["total"]) >= limite:
+                    raise LimiteBeneficiosExternosError()
+                return _insertar_beneficio(cursor, beneficio)
+        except LimiteBeneficiosExternosError:
+            raise
+        except Exception as error:
+            raise PersistenciaBeneficiosError(str(error)) from error
+
     def obtener_por_id(self, beneficio_id: str) -> Beneficio | None:
         try:
             with self._conectar() as conexion, conexion.cursor(row_factory=dict_row) as cursor:
@@ -175,6 +213,45 @@ class RepositorioBeneficiosPostgresql:
         try:
             with self._conectar() as conexion, conexion.cursor(row_factory=dict_row) as cursor:
                 return _insertar_beneficio(cursor, beneficio)
+        except Exception as error:
+            raise PersistenciaBeneficiosError(str(error)) from error
+
+    def crear_beneficio_unico(self, beneficio: Beneficio) -> Beneficio:
+        """Serializa la creación y rechaza otro activo del mismo objetivo."""
+
+        if beneficio.objetivo.tipo not in {
+            TipoObjetivo.PUBLICACION,
+            TipoObjetivo.GASTRONOMIA_PRODUCTO,
+        }:
+            return self.crear_beneficio(beneficio)
+        columna = (
+            "publicacion_id"
+            if beneficio.objetivo.tipo is TipoObjetivo.PUBLICACION
+            else "gastronomia_producto_id"
+        )
+        clave = (
+            "beneficios:objetivo:"
+            f"{beneficio.objetivo.tipo.value}:{beneficio.objetivo.id}"
+        )
+        try:
+            with self._conectar() as conexion, conexion.cursor(
+                row_factory=dict_row
+            ) as cursor:
+                cursor.execute(
+                    "select pg_catalog.pg_advisory_xact_lock("
+                    "pg_catalog.hashtextextended(%s, 0))",
+                    (clave,),
+                )
+                cursor.execute(
+                    f"select exists(select 1 from public.beneficios "
+                    f"where {columna} = %s and activo) as existe",
+                    (beneficio.objetivo.id,),
+                )
+                if bool(cursor.fetchone()["existe"]):
+                    raise BeneficioActivoExistenteError()
+                return _insertar_beneficio(cursor, beneficio)
+        except BeneficioActivoExistenteError:
+            raise
         except Exception as error:
             raise PersistenciaBeneficiosError(str(error)) from error
 
@@ -504,8 +581,14 @@ def _insertar_beneficio(
           tipo_descuento, valor_descuento, vigente_desde, vigente_hasta,
           dias_semana_mask, hora_desde, hora_hasta, zona_horaria,
           cupo_maximo, maximo_unidades_codigo, mostrar_codigos_restantes,
-          tema_etiqueta, permite_whatsapp, permite_qr, permite_carrito, activo
+          tema_etiqueta, permite_whatsapp, permite_qr, permite_carrito,
+          permite_delivery, permite_retiro, permite_presencial,
+          permite_efectivo, permite_transferencia, permite_debito, permite_credito,
+          hasta_agotar_stock, mostrar_cuenta_regresiva,
+          oferta_externa, oferta_imagen_url, oferta_nombre, oferta_precio_original,
+          activo
         ) values (
+          %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
           %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
           %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
         ) returning *
@@ -525,6 +608,19 @@ def _insertar_beneficio(
             MetodoUtilizacion.WHATSAPP in beneficio.metodos,
             MetodoUtilizacion.QR in beneficio.metodos,
             MetodoUtilizacion.CARRITO in beneficio.metodos,
+            ModalidadBeneficio.DELIVERY in beneficio.modalidades,
+            ModalidadBeneficio.RETIRO in beneficio.modalidades,
+            ModalidadBeneficio.PRESENCIAL in beneficio.modalidades,
+            FormaPagoBeneficio.EFECTIVO in beneficio.formas_pago,
+            FormaPagoBeneficio.TRANSFERENCIA in beneficio.formas_pago,
+            FormaPagoBeneficio.DEBITO in beneficio.formas_pago,
+            FormaPagoBeneficio.CREDITO in beneficio.formas_pago,
+            beneficio.hasta_agotar_stock,
+            beneficio.mostrar_cuenta_regresiva,
+            beneficio.oferta_externa,
+            beneficio.oferta_imagen_url,
+            beneficio.oferta_nombre,
+            beneficio.oferta_precio_original,
             beneficio.activo,
         ),
     )
@@ -560,6 +656,27 @@ def _beneficio_desde_fila(fila) -> Beneficio:
         maximo_unidades_codigo=fila["maximo_unidades_codigo"],
         mostrar_codigos_restantes=fila["mostrar_codigos_restantes"],
         tema_etiqueta=TemaEtiqueta(fila["tema_etiqueta"]), metodos=metodos,
+        modalidades=frozenset(
+            modalidad for modalidad, permitida in (
+                (ModalidadBeneficio.DELIVERY, fila.get("permite_delivery", True)),
+                (ModalidadBeneficio.RETIRO, fila.get("permite_retiro", True)),
+                (ModalidadBeneficio.PRESENCIAL, fila.get("permite_presencial", True)),
+            ) if permitida
+        ),
+        formas_pago=frozenset(
+            forma for forma, permitida in (
+                (FormaPagoBeneficio.EFECTIVO, fila.get("permite_efectivo", True)),
+                (FormaPagoBeneficio.TRANSFERENCIA, fila.get("permite_transferencia", True)),
+                (FormaPagoBeneficio.DEBITO, fila.get("permite_debito", False)),
+                (FormaPagoBeneficio.CREDITO, fila.get("permite_credito", False)),
+            ) if permitida
+        ),
+        hasta_agotar_stock=fila.get("hasta_agotar_stock", False),
+        mostrar_cuenta_regresiva=fila.get("mostrar_cuenta_regresiva", False),
+        oferta_externa=fila.get("oferta_externa", False),
+        oferta_imagen_url=fila.get("oferta_imagen_url"),
+        oferta_nombre=fila.get("oferta_nombre"),
+        oferta_precio_original=fila.get("oferta_precio_original"),
     )
 
 

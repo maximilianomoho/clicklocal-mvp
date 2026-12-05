@@ -9,8 +9,11 @@ from .errors import ValidacionBeneficioError
 from .types import (
     Beneficio,
     CodigoBeneficio,
+    DesglosePrecioBeneficio,
     EstadoCodigo,
+    FormaPagoBeneficio,
     MetodoUtilizacion,
+    ModalidadBeneficio,
     ModoInicioVigencia,
     TemaEtiqueta,
     TipoDescuento,
@@ -140,6 +143,49 @@ def validar_beneficio(beneficio: Beneficio) -> None:
         or any(not isinstance(item, MetodoUtilizacion) for item in beneficio.metodos)
     ):
         raise ValidacionBeneficioError("debe habilitarse al menos un método")
+    if (
+        not isinstance(beneficio.modalidades, frozenset)
+        or not beneficio.modalidades
+        or any(
+            not isinstance(item, ModalidadBeneficio)
+            for item in beneficio.modalidades
+        )
+    ):
+        raise ValidacionBeneficioError("debe habilitarse al menos una modalidad")
+    if (
+        not isinstance(beneficio.formas_pago, frozenset)
+        or not beneficio.formas_pago
+        or any(
+            not isinstance(item, FormaPagoBeneficio)
+            for item in beneficio.formas_pago
+        )
+    ):
+        raise ValidacionBeneficioError("debe habilitarse al menos una forma de pago")
+    if not isinstance(beneficio.hasta_agotar_stock, bool):
+        raise ValidacionBeneficioError("hasta_agotar_stock debe ser booleano")
+    if not isinstance(beneficio.mostrar_cuenta_regresiva, bool):
+        raise ValidacionBeneficioError("mostrar_cuenta_regresiva debe ser booleano")
+    if not isinstance(beneficio.oferta_externa, bool):
+        raise ValidacionBeneficioError("oferta_externa debe ser booleano")
+    metadatos_externos = (
+        beneficio.oferta_imagen_url,
+        beneficio.oferta_nombre,
+        beneficio.oferta_precio_original,
+    )
+    if beneficio.oferta_externa:
+        if beneficio.objetivo.tipo.value != "comercio":
+            raise ValidacionBeneficioError("una oferta externa debe pertenecer al comercio")
+        _exigir_texto(beneficio.oferta_imagen_url, "oferta_imagen_url")
+        _exigir_texto(beneficio.oferta_nombre, "oferta_nombre")
+        if len(beneficio.oferta_nombre) > 120:
+            raise ValidacionBeneficioError("oferta_nombre admite hasta 120 caracteres")
+        _exigir_decimal_no_negativo(
+            beneficio.oferta_precio_original, "oferta_precio_original"
+        )
+        if beneficio.oferta_precio_original == 0:
+            raise ValidacionBeneficioError("oferta_precio_original debe ser positivo")
+    elif any(item is not None for item in metadatos_externos):
+        raise ValidacionBeneficioError("los metadatos externos requieren oferta_externa")
     if (
         isinstance(beneficio.numero_edicion, bool)
         or not isinstance(beneficio.numero_edicion, int)
@@ -315,6 +361,34 @@ def calcular_total_con_beneficio(
 
     return (total_elegible + precio * no_elegibles).quantize(
         CENTAVO, rounding=ROUND_HALF_UP
+    )
+
+
+def desglosar_total_con_beneficio(
+    precio_unitario: Decimal,
+    cantidad: int,
+    beneficio: Beneficio,
+) -> DesglosePrecioBeneficio:
+    """Desglosa el cálculo informativo sin duplicar sus reglas de descuento."""
+
+    importe_final = calcular_total_con_beneficio(
+        precio_unitario,
+        cantidad,
+        beneficio,
+    )
+    importe_original = (precio_unitario * cantidad).quantize(
+        CENTAVO, rounding=ROUND_HALF_UP
+    )
+    descuento = importe_original - importe_final
+    if descuento < 0:  # pragma: no cover - protege el contrato ante reglas futuras.
+        raise ValidacionBeneficioError("el descuento calculado no puede ser negativo")
+    return DesglosePrecioBeneficio(
+        precio_unitario_original=precio_unitario,
+        cantidad=cantidad,
+        unidades_elegibles=min(cantidad, beneficio.maximo_unidades_codigo),
+        importe_original=importe_original,
+        descuento=descuento,
+        importe_final=importe_final,
     )
 
 

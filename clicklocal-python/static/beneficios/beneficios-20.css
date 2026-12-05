@@ -264,8 +264,13 @@
 .beneficios-20-modal__cabecera h2 { margin: 4px 0 2px; }
 .beneficios-20-modal__cabecera p { margin: 0; color: #6e625e; font-weight: 700; }
 .beneficios-20-modal__cerrar { width: 38px; height: 38px; border: 1px solid #dfd3cc; border-radius: 50%; background: #fff; color: #7a1f2b; font-size: 26px; line-height: 1; }
+.beneficios-20-estado-actual { display: flex; gap: 7px; align-items: center; min-height: 38px; padding: 8px 24px; border-bottom: 1px solid #eadfd8; background: #fffaf6; color: #5b1720; font-size: 13px; }
+.beneficios-20-estado-actual span { color: #4f4541; }
+.beneficios-20-estado-actual.advertencia { background: #fff0e6; color: #8a1f2c; }
 #beneficios-20-formulario { display: flex; max-height: calc(100vh - 145px); flex-direction: column; }
 .beneficios-20-modal__contenido { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; padding: 18px 24px 24px; overflow-y: auto; }
+.beneficios-20-modal__contenido--protegido { background: #f7f3ef; }
+.beneficios-20-modal__contenido--protegido :disabled { cursor: default; opacity: .78; }
 .beneficios-20-recuadro { min-width: 0; margin: 0; padding: 16px; border: 1px solid #e4d8d1; border-radius: 16px; background: #fff; }
 .beneficios-20-recuadro legend { padding: 0 6px; color: #5b1720; font-size: 14px; font-weight: 900; text-transform: uppercase; }
 .beneficios-20-recuadro legend span { display: inline-grid; width: 24px; height: 24px; margin-right: 5px; place-items: center; border-radius: 50%; background: #7a1f2b; color: #fff4df; font-size: 12px; }
@@ -281,16 +286,22 @@
 .beneficios-20-dias label { display: grid; gap: 4px; justify-items: center; padding: 7px 2px; border: 1px solid #e5d9d2; border-radius: 8px; font-size: 11px; }
 .beneficios-20-horario { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .beneficios-20-check { display: flex; gap: 7px; align-items: center; margin-top: 12px; font-size: 13px; font-weight: 750; }
-.beneficios-20-etiqueta-preview { display: inline-flex; margin: 16px 0 5px; padding: .42rem .7rem; border: 1px solid rgba(122,31,43,.28); border-radius: 999px; background: #fff4df; color: #7a1f2b; font-size: .78rem; font-weight: 850; text-transform: uppercase; }
-.beneficios-20-etiqueta-preview.oscura { border-color: #7a1f2b; background: #7a1f2b; color: #fff4df; }
+.beneficios-20-etiqueta-preview { display: inline-flex; margin: 16px 0 5px; padding: .42rem .7rem; border: 1px solid #d5a638; border-radius: 999px; background: #e8bd55; color: #173f35; font-size: .78rem; font-weight: 850; text-transform: uppercase; }
+.beneficios-20-etiqueta-preview.oscura { border-color: #741725; background: #741725; color: #e8bd55; }
 .beneficios-20-metodos { display: grid; gap: 8px; margin-top: 8px; }
 .beneficios-20-metodos label { padding: 10px; border: 1px solid #e5d9d2; border-radius: 10px; font-size: 13px; font-weight: 800; }
 .beneficios-20-modal__pie { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 14px 24px; border-top: 1px solid #eadfd8; background: #fff; }
 .beneficios-20-modal__pie p { margin: 0; color: #6e625e; font-size: 12px; }
 .beneficios-20-modal__pie div { display: flex; gap: 8px; }
 .beneficios-20-modal__pie button { padding: 10px 14px; border-radius: 10px; font-weight: 850; }
+.beneficios-20-modal__pie button:disabled { cursor: not-allowed; opacity: .48; }
 .beneficios-20-boton-secundario { border: 1px solid #d9cec8; background: #fff; color: #4f4541; }
+.beneficios-20-boton-eliminar { border: 1px solid #9b2635; background: #fff; color: #8a1f2c; }
+.beneficios-20-modal__pie button[hidden] { display: none; }
 .beneficios-20-boton-principal { border: 1px solid #7a1f2b; background: #7a1f2b; color: #fff; }
+.beneficios-20-precio-calculado { display:flex; align-items:baseline; gap:12px; margin-top:10px; padding:12px; border-radius:10px; background:#fff4df; }
+.beneficios-20-precio-calculado del { color:#766861; }
+.beneficios-20-precio-calculado strong { color:#7a1f2b; font-size:1.25rem; }
 body.beneficios-20-modal-abierto { overflow: hidden; }
 
 .beneficios-20-precio-linea {
@@ -364,6 +375,8 @@ body.beneficios-20-modal-abierto { overflow: hidden; }
 }
 .beneficios-20-publico-modal__panel {
   position: relative;
+  display: flex;
+  flex-direction: column;
   width: min(440px, 100%);
   max-height: calc(100vh - 36px);
   overflow: hidden;
@@ -410,6 +423,8 @@ body.beneficios-20-modal-abierto { overflow: hidden; }
 }
 body.beneficios-20-publico-modal-abierto { overflow: hidden; }
 .beneficios-20-publico {
+  min-height: 0;
+  flex: 1 1 auto;
   padding: 18px;
   max-height: calc(100vh - 155px);
   overflow-y: auto;
@@ -478,6 +493,103 @@ body.beneficios-20-publico-modal-abierto { overflow: hidden; }
   font-size: 14px;
   line-height: 1.5;
 }
+.beneficios-20-publico__informacion {
+  display: grid;
+  gap: 9px;
+}
+.beneficios-20-publico__bloque {
+  padding: 10px 12px;
+  border: 1px solid #eadfd8;
+  border-radius: 10px;
+  background: #fff;
+}
+.beneficios-20-publico__bloque h3 {
+  margin: 0 0 4px;
+  color: #641522;
+  font-size: 13px;
+  font-weight: 900;
+}
+.beneficios-20-publico__bloque p {
+  margin: 0;
+  color: #514640;
+  font-size: 14px;
+  line-height: 1.45;
+}
+.beneficios-20-publico__bloque ul {
+  margin: 0;
+}
+.beneficios-20-publico__stock {
+  margin: 1px 0 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: #fff8ed;
+  color: #641522;
+  font-size: 14px;
+  font-weight: 850;
+}
+.beneficios-20-publico__tiempo {
+  margin-top: 12px;
+  padding: 11px 12px;
+  border-left: 3px solid #d5a548;
+  border-radius: 0 10px 10px 0;
+  background: #fff4d8;
+}
+.beneficios-20-publico__vigencia {
+  margin: 4px 0 0;
+  color: #5d514b;
+  font-size: 13px;
+  font-weight: 750;
+}
+.beneficios-20-publico__acciones {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 9px;
+  margin-top: 14px;
+}
+.beneficios-20-publico__cancelar,
+.beneficios-20-publico__ver-comercio,
+.beneficios-20-publico__whatsapp,
+.beneficios-20-publico__presentar {
+  display: inline-flex;
+  width: 100%;
+  min-height: 42px;
+  padding: 10px 14px;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #7a1f2b;
+  border-radius: 10px;
+  background: #fff;
+  color: #7a1f2b;
+  font: inherit;
+  font-weight: 850;
+  text-decoration: none;
+  cursor: pointer;
+}
+.beneficios-20-publico__whatsapp { text-align: center; line-height: 1.2; }
+.beneficios-20-externos-lista[hidden] { display: none; }
+.beneficios-20-externos-lista { display: grid; gap: 16px; max-height: calc(100vh - 145px); padding: 14px; overflow-y: auto; background: #f7f3ef; }
+.beneficios-20-externos-lista__cabecera { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.beneficios-20-externos-lista__contador { color: #6e625e; font-size: 12px; font-weight: 850; }
+.beneficios-20-externos-lista__crear { min-height: 38px; padding: 8px 12px; border: 1px solid #7a1f2b; border-radius: 9px; background: #7a1f2b; color: #fff; font: inherit; font-size: 12px; font-weight: 850; cursor: pointer; }
+.beneficios-20-externos-lista > #beneficios-20-externos-tarjetas { display: grid; gap: 16px; min-width: 0; }
+.beneficios-20-externa-card { display: grid; width: 100%; grid-template-columns: 110px minmax(0, 1fr); gap: 16px; align-items: center; padding: 14px; border: 1px solid #e5e7eb; border-radius: 22px; background: #fff; }
+.beneficios-20-externa-card img { width: 110px; height: 110px; border-radius: 16px; object-fit: cover; background: #eadfd5; }
+.beneficios-20-externa-card__cuerpo { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; }
+.beneficios-20-externa-card h4 { grid-column: 1; margin: 0 0 2px; color: #211b18; font-size: 18px; overflow-wrap: anywhere; }
+.beneficios-20-externa-card p { grid-column: 1; margin: 0; color: #6b7280; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.beneficios-20-externa-card__estado { font-weight: 850; }
+.beneficios-20-externa-card__acciones { display: grid; grid-column: 2; grid-row: 1 / span 4; gap: 8px; align-self: center; }
+.beneficios-20-externa-card__acciones button { min-height: 32px; padding: 6px 9px; border: 1px solid #7a1f2b; border-radius: 8px; background: #fff; color: #7a1f2b; font: inherit; font-size: 11px; font-weight: 850; cursor: pointer; }
+@media (max-width: 700px) {
+  .beneficios-20-externa-card { grid-template-columns: 90px minmax(0, 1fr); gap: 12px; padding: 12px; }
+  .beneficios-20-externa-card img { width: 90px; height: 90px; border-radius: 14px; }
+  .beneficios-20-externa-card__cuerpo { gap: 3px 10px; }
+  .beneficios-20-externa-card h4 { font-size: 16px; }
+  .beneficios-20-externa-card p { font-size: 12px; }
+  .beneficios-20-externa-card__acciones { gap: 5px; }
+  .beneficios-20-externa-card__acciones button { min-height: 30px; padding: 5px 7px; font-size: 10px; }
+}
 .beneficios-20-publico__obtener,
 .beneficios-20-publico__enviar,
 .beneficios-20-publico__copiar {
@@ -497,8 +609,10 @@ body.beneficios-20-publico-modal-abierto { overflow: hidden; }
   cursor: pointer;
 }
 .beneficios-20-publico__obtener {
+  grid-column: 1 / -1;
   width: 100%;
   min-height: 48px;
+  margin-top: 0;
   border-radius: 14px;
   font-size: 15px;
 }
@@ -572,7 +686,9 @@ body.beneficios-20-publico-modal-abierto { overflow: hidden; }
   .beneficios-20-modal__panel { max-height: 100vh; border-radius: 0; }
   #beneficios-20-formulario { max-height: calc(100vh - 116px); }
   .beneficios-20-modal__contenido { grid-template-columns: 1fr; padding: 14px 14px 22px; }
+  .beneficios-20-estado-actual { align-items: flex-start; padding: 9px 14px; }
   .beneficios-20-modal__pie { align-items: stretch; flex-direction: column; padding: 12px 14px; }
+  .beneficios-20-modal__pie div { flex-wrap: wrap; }
 }
 
 /* Fila pública de productos gastronómicos con Beneficios ClickLocal. */
@@ -623,7 +739,8 @@ body.beneficios-20-publico-modal-abierto { overflow: hidden; }
 .beneficios-20-gastro-card {
   display: grid;
   grid-template-columns: 118px 1fr;
-  min-height: 118px;
+  grid-template-rows: minmax(0, 1fr);
+  height: 118px;
   padding: 0;
   overflow: hidden;
   border: 1px solid #e5dacf;
@@ -635,21 +752,93 @@ body.beneficios-20-publico-modal-abierto { overflow: hidden; }
   cursor: pointer;
   scroll-snap-align: start;
 }
-.beneficios-20-gastro-card__foto { min-width: 0; background: #eee4da; }
+.beneficios-20-gastro-card__foto { min-width: 0; min-height: 0; background: #eee4da; }
 .beneficios-20-gastro-card__foto img { width: 100%; height: 100%; object-fit: cover; }
-.beneficios-20-gastro-card__contenido { display: flex; min-width: 0; padding: 14px; flex-direction: column; justify-content: center; }
-.beneficios-20-gastro-card__comercio { margin-bottom: 5px; overflow: hidden; color: #716963; font-size: 11px; font-weight: 800; text-overflow: ellipsis; text-transform: uppercase; white-space: nowrap; }
-.beneficios-20-gastro-card__producto { overflow: hidden; font-size: 16px; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
-.beneficios-20-gastro-card__descuento { margin-top: 8px; color: #741725; font-size: 14px; font-weight: 900; }
+.beneficios-20-gastro-card__contenido { display: flex; box-sizing: border-box; min-width: 0; min-height: 0; height: 100%; overflow: hidden; padding: 7px 10px; flex-direction: column; justify-content: center; }
+.beneficios-20-gastro-card__comercio { display: -webkit-box; flex: 0 0 auto; max-height: 28px; margin-bottom: 2px; overflow: hidden; color: #741725; font-size: 14px; font-weight: 900; line-height: 14px; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+.beneficios-20-gastro-card__producto { display: -webkit-box; flex: 0 0 auto; max-height: 36px; overflow: hidden; color: #211b18; font-size: 16px; line-height: 18px; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+.beneficios-20-gastro-card__descuento { flex: 0 0 16px; height: 16px; margin-top: 3px; color: #741725; font-size: 17px; font-weight: 900; line-height: 16px; text-align: center; }
 .beneficios-20-gastro-card:focus-visible { outline: 3px solid #d5a548; outline-offset: 2px; }
 @media (max-width: 640px) {
   .beneficios-20-gastro { width: calc(100% - 28px); margin-top: 24px; }
   .beneficios-20-gastro--menu { width: 100%; }
   .beneficios-20-gastro__cabecera h2 { font-size: 21px; }
   .beneficios-20-gastro__carril { grid-auto-columns: minmax(270px, 86vw); }
-  .beneficios-20-gastro-card { grid-template-columns: 104px 1fr; min-height: 108px; }
+  .beneficios-20-gastro-card { grid-template-columns: 104px 1fr; height: 108px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .beneficios-20-gastro-card { transition: transform .18s ease, box-shadow .18s ease; }
   .beneficios-20-gastro-card:hover { transform: translateY(-2px); box-shadow: 0 12px 26px rgba(50, 35, 24, .13); }
+}
+
+/* Distintivo navegable sobre las tarjetas del menú, sin alterar su geometría. */
+.featured-card,
+.menu-card { position: relative; }
+.beneficios-20-menu-accion {
+  position: absolute;
+  z-index: 6;
+  top: 10px;
+  right: 10px;
+  cursor: pointer;
+}
+.beneficios-20-menu-accion .beneficios-20-etiqueta {
+  --beneficios-20-etiqueta-tamano: 0.86rem;
+  min-width: 0;
+  padding: 0.48rem 0.62rem;
+  gap: 0.4rem;
+  pointer-events: none;
+}
+.beneficios-20-menu-accion .beneficios-20-etiqueta__icono { font-size: 1rem; }
+.beneficios-20-menu-accion .beneficios-20-etiqueta__titulo { font-size: 0.62rem; }
+.beneficios-20-menu-accion .beneficios-20-etiqueta {
+  --beneficios-20-etiqueta-fondo: #e8bd55;
+  --beneficios-20-etiqueta-texto: #173f35;
+  --beneficios-20-etiqueta-borde: #d5a638;
+  --beneficios-20-etiqueta-sombra: 0 3px 9px rgba(29, 55, 46, 0.22);
+}
+.beneficios-20-menu-accion .beneficios-20-etiqueta--oscura {
+  --beneficios-20-etiqueta-fondo: #741725;
+  --beneficios-20-etiqueta-texto: #e8bd55;
+  --beneficios-20-etiqueta-borde: #741725;
+}
+
+.beneficios-20-ayuda {
+  margin: 0 0 10px;
+  color: #675b55;
+  font-size: 0.9rem;
+}
+
+.beneficios-carrusel { box-sizing:border-box; width:min(1180px,calc(100% - 32px)); margin:34px auto; padding:22px; border-radius:22px; background:#fff4df; box-shadow:0 10px 28px rgba(63,55,38,.10); }
+.beneficios-carrusel--general { width:min(1200px,calc(100% - 40px)); }
+.beneficios-carrusel--gastronomia { width:min(var(--contenedor,1160px),calc(100% - 48px)); }
+.beneficios-carrusel * { box-sizing:border-box; }
+.beneficios-carrusel__cabecera { display:flex; align-items:end; justify-content:space-between; gap:18px; margin-bottom:18px; }
+.beneficios-carrusel__cabecera p { margin:0 0 4px; color:#c29435; font-size:.78rem; font-weight:950; letter-spacing:.12em; }
+.beneficios-carrusel__cabecera h2 { margin:0; color:#741725; font:900 clamp(1.65rem,3vw,2.35rem)/1.05 Georgia,serif; }
+.beneficios-carrusel__cabecera span { display:block; margin-top:5px; color:#604e45; font-weight:700; }
+.beneficios-carrusel__flechas { display:flex; gap:8px; }
+.beneficios-carrusel__flechas button { width:40px; height:40px; border:1px solid #214f42; border-radius:50%; background:#214f42; color:#f4cc69; font-size:1.2rem; cursor:pointer; }
+.beneficios-carrusel__carril { display:grid; grid-auto-flow:column; grid-auto-columns:360px; gap:14px; overflow-x:auto; padding:4px 3px 12px; scroll-snap-type:x mandatory; scrollbar-width:thin; overscroll-behavior-inline:contain; }
+.beneficios-carrusel__tarjeta { display:grid; grid-template-columns:42% 58%; grid-template-rows:minmax(0,1fr); width:360px; height:174px; min-height:0; padding:0; overflow:hidden; align-items:stretch; scroll-snap-align:start; border:1px solid rgba(33,79,66,.12); border-radius:18px; background:#fff7e7; box-shadow:0 7px 18px rgba(45,57,43,.13); color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.beneficios-carrusel__foto { position:relative; display:block; min-width:0; height:100%; background:#eadfd5; }
+.beneficios-carrusel__foto img { width:100%; height:100%; object-fit:cover; }
+.beneficios-carrusel__descuento { position:absolute; top:9px; left:9px; max-width:calc(100% - 18px); padding:6px 9px; border-radius:9px; background:#e8bd55; box-shadow:0 3px 9px rgba(29,55,46,.22); color:#173f35; font-size:1rem; font-weight:950; text-align:center; }
+.beneficios-carrusel__tarjeta--bordo .beneficios-carrusel__descuento { background:#741725; color:#e8bd55; }
+.beneficios-carrusel__contenido { position:relative; display:flex; min-width:0; min-height:0; height:100%; padding:11px 12px 10px; flex-direction:column; overflow:hidden; }
+.beneficios-carrusel__comercio { overflow:hidden; color:#214f42; font-size:.78rem; font-weight:950; text-overflow:ellipsis; white-space:nowrap; }
+.beneficios-carrusel__producto { display:-webkit-box; min-height:31px; margin-top:2px; overflow:hidden; color:#2d352f; font-size:.91rem; line-height:1.12; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
+.beneficios-carrusel__precios { display:flex; align-items:center; gap:7px; margin-top:5px; }
+.beneficios-carrusel__precios del { color:#786e64; font-size:.72rem; }
+.beneficios-carrusel__precios b { padding:3px 7px; border-radius:7px; background:#f4cc69; color:#173f35; font-size:.92rem; }
+.beneficios-carrusel__cuenta,.beneficios-carrusel__stock { margin-top:4px; overflow:hidden; color:#526158; font-size:.65rem; font-weight:800; line-height:1.1; text-overflow:ellipsis; white-space:nowrap; }
+.beneficios-carrusel__ver { display:block; width:100%; margin-top:auto; padding:6px 11px; flex:0 0 auto; max-width:100%; min-width:0; box-sizing:border-box; align-self:stretch; border-radius:8px; background:#214f42; color:#fff8e8; font-size:.72rem; font-weight:950; line-height:1.1; text-align:center; white-space:normal; overflow-wrap:anywhere; }
+.beneficios-carrusel__tarjeta:focus-visible { outline:3px solid #d3a63f; outline-offset:3px; }
+@media (hover:hover) { .beneficios-carrusel__tarjeta { transition:transform .18s ease,box-shadow .18s ease; } .beneficios-carrusel__tarjeta:hover { transform:translateY(-2px); box-shadow:0 10px 23px rgba(45,57,43,.17); } }
+@media (max-width:760px) { .beneficios-carrusel--gastronomia { width:calc(100% - 28px); } }
+@media (max-width:600px) { .beneficios-carrusel { margin:24px auto; padding:17px 11px; } .beneficios-carrusel--general { width:calc(100% - 40px); } .beneficios-carrusel__flechas { display:none; } .beneficios-carrusel__carril { grid-auto-columns:326px; } .beneficios-carrusel__tarjeta { width:326px; height:166px; grid-template-columns:41% 59%; } }
+.beneficios-20-publico__cuenta {
+  margin: 0;
+  padding: 0;
+  color: #641522;
+  font-weight: 800;
 }

@@ -32,6 +32,19 @@ class MetodoUtilizacion(str, Enum):
     CARRITO = "carrito"
 
 
+class ModalidadBeneficio(str, Enum):
+    DELIVERY = "delivery"
+    RETIRO = "retiro"
+    PRESENCIAL = "presencial"
+
+
+class FormaPagoBeneficio(str, Enum):
+    EFECTIVO = "efectivo"
+    TRANSFERENCIA = "transferencia"
+    DEBITO = "debito"
+    CREDITO = "credito"
+
+
 class EstadoCodigo(str, Enum):
     PENDIENTE = "pendiente"
     CONSUMIDO = "consumido"
@@ -45,6 +58,11 @@ class ModoInicioVigencia(str, Enum):
 
 TODOS_LOS_DIAS = frozenset(range(7))
 TODOS_LOS_METODOS = frozenset(MetodoUtilizacion)
+TODAS_LAS_MODALIDADES = frozenset(ModalidadBeneficio)
+FORMAS_PAGO_HISTORICAS = frozenset({
+    FormaPagoBeneficio.EFECTIVO,
+    FormaPagoBeneficio.TRANSFERENCIA,
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,8 +92,26 @@ class Beneficio:
     mostrar_codigos_restantes: bool = False
     tema_etiqueta: TemaEtiqueta = TemaEtiqueta.CLARA
     metodos: frozenset[MetodoUtilizacion] = TODOS_LOS_METODOS
+    modalidades: frozenset[ModalidadBeneficio] = TODAS_LAS_MODALIDADES
+    formas_pago: frozenset[FormaPagoBeneficio] = FORMAS_PAGO_HISTORICAS
+    hasta_agotar_stock: bool = False
+    mostrar_cuenta_regresiva: bool = False
     serie_id: str | None = None
     numero_edicion: int = 1
+    oferta_externa: bool = False
+    oferta_imagen_url: str | None = None
+    oferta_nombre: str | None = None
+    oferta_precio_original: Decimal | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DesglosePrecioBeneficio:
+    precio_unitario_original: Decimal
+    cantidad: int
+    unidades_elegibles: int
+    importe_original: Decimal
+    descuento: Decimal
+    importe_final: Decimal
 
 
 @dataclass(frozen=True, slots=True)

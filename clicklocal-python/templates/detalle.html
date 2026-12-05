@@ -99,7 +99,6 @@
   {% if modulo_carrito_activo %}
   <link rel="stylesheet" href="{{ url_for('static', filename='carrito/carrito.css') }}" />
   {% endif %}
-
   {% if ofertas_beneficios %}
   <link rel="stylesheet" href="{{ url_for('static', filename='beneficios/beneficios-20.css') }}" />
   {% endif %}
@@ -538,6 +537,12 @@
   gap: 9px;
 }
 
+.pagina-detalle-b1 .detalle-acciones-tienda {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+
 .pagina-detalle-b1 .detalle-compartir,
 .pagina-detalle-b1
 .detalle-acciones-secundarias
@@ -733,6 +738,10 @@
 }
 
 @media (max-width: 390px) {
+  .pagina-detalle-b1 .detalle-acciones-tienda {
+    grid-template-columns: 1fr;
+  }
+
   .pagina-detalle-b1 .ciudad {
     display: none;
   }
@@ -1280,6 +1289,23 @@
 
           <div class="detalle-botones">
             {% if publicacion_comprable or comercio.id %}
+              {% if comercio.tienda_externa_disponible %}
+                {% if publicacion_comprable %}
+                  <button
+                    type="button"
+                    class="cl-carrito-producto-accion boton-ver-comercio"
+                    data-carrito-producto
+                    data-producto-id="{{ publicacion.id }}"
+                    data-producto-nombre="{{ publicacion.nombre }}"
+                    data-producto-precio="{{ publicacion.precio }}"
+                    data-producto-imagen="{{ publicacion.imagen_principal or publicacion.imagen_url or (publicacion.imagenes[0] if publicacion.imagenes else '') }}"
+                  >Agregar al carrito</button>
+                {% endif %}
+                <div class="detalle-acciones-tienda">
+                  <a href="{{ url_for('perfil_comercio', comercio_id=comercio.id) }}" class="boton-ver-comercio">Ver comercio</a>
+                  <a href="{{ url_for('redirigir_tienda_externa', comercio_id=comercio.id, origen='detalle_publicacion') }}" class="boton-ver-comercio" target="_blank" rel="noopener noreferrer">Ir a la tienda online</a>
+                </div>
+              {% else %}
               <div class="detalle-acciones-principales{% if not (publicacion_comprable and comercio.id) %} detalle-acciones-principales--una{% endif %}">
                 {% if publicacion_comprable %}
                   <button
@@ -1301,6 +1327,7 @@
                   </a>
                 {% endif %}
               </div>
+              {% endif %}
             {% endif %}
 
             {% if comercio.whatsapp_url %}
@@ -1348,109 +1375,9 @@
 
       </section>
 
-      {% if ofertas_beneficios %}
-        {% macro tarjeta_oferta(oferta, indice) %}
-          <article
-            class="beneficios-20-publico__tarjeta"
-            data-beneficio
-            data-beneficio-indice="{{ indice }}"
-            data-endpoint="/beneficios/{{ oferta.beneficio.id }}/codigo"
-            data-csrf="{{ csrf_beneficios }}"
-            {% if indice != 0 %}hidden{% endif %}
-          >
-            <span class="beneficios-20-publico__etiqueta">
-              {{ oferta.etiqueta }}
-            </span>
-            <h2>{{ oferta.beneficio.titulo }}</h2>
-            {% if oferta.beneficio.detalle_promocion %}
-              <p class="beneficios-20-publico__detalle">
-                {{ oferta.beneficio.detalle_promocion }}
-              </p>
-            {% endif %}
-            <ul>
-              {% for condicion in oferta.condiciones %}
-                <li>{{ condicion }}</li>
-              {% endfor %}
-            </ul>
-            <button type="button" class="beneficios-20-publico__obtener">
-              Obtener código
-            </button>
-            <p class="beneficios-20-publico__estado" role="status" aria-live="polite"></p>
-            <div class="beneficios-20-publico__cupon" hidden>
-              <p>Tu código individual</p>
-              <strong class="beneficios-20-publico__codigo"></strong>
-              <p class="beneficios-20-publico__vencimiento"></p>
-              <button type="button" class="beneficios-20-publico__copiar">
-                Copiar código
-              </button>
-              <a
-                class="beneficios-20-publico__enviar"
-                target="_blank"
-                rel="noopener noreferrer"
-                hidden
-              >Enviar por WhatsApp</a>
-              <p class="beneficios-20-publico__presencial" hidden>
-                Mostrá este código en el comercio para usar el beneficio.
-              </p>
-              <small>
-                Obtenerlo o enviarlo no significa que el cupón haya sido utilizado.
-              </small>
-            </div>
-          </article>
-        {% endmacro %}
-
-        <div
-          id="beneficios-20-publico-modal"
-          class="beneficios-20-publico-modal"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="beneficios-20-publico-titulo"
-          hidden
-        >
-          <button
-            type="button"
-            class="beneficios-20-publico-modal__fondo"
-            data-beneficios-modal-cerrar
-            aria-label="Cerrar promociones"
-          ></button>
-          <section class="beneficios-20-publico-modal__panel" tabindex="-1">
-            <header class="beneficios-20-publico-modal__cabecera">
-              <div>
-                <h2 id="beneficios-20-publico-titulo">Beneficio ClickLocal</h2>
-                <p>{{ comercio.nombre_negocio }}</p>
-              </div>
-              <button
-                type="button"
-                class="beneficios-20-publico-modal__cerrar"
-                data-beneficios-modal-cerrar
-                aria-label="Cerrar promociones"
-              >×</button>
-            </header>
-
-            <div class="beneficios-20-publico">
-              {% if ofertas_beneficios|length > 1 %}
-                <label class="beneficios-20-publico__selector">
-                  <span>Elegir promoción</span>
-                  <select data-beneficios-selector>
-                    {% for oferta in ofertas_beneficios %}
-                      <option value="{{ loop.index0 }}">
-                        {{ oferta.etiqueta }} · {{ oferta.beneficio.titulo }}
-                      </option>
-                    {% endfor %}
-                  </select>
-                </label>
-              {% endif %}
-              {% for oferta in ofertas_beneficios %}
-                {{ tarjeta_oferta(oferta, loop.index0) }}
-              {% endfor %}
-            </div>
-          </section>
-        </div>
-      {% endif %}
-
-      {% if ofertas_beneficios %}
-        <script src="{{ url_for('static', filename='beneficios/publico.js') }}"></script>
-      {% endif %}
+      {% with nombre_beneficios=comercio.nombre_negocio %}
+        {% include 'beneficios/_publico_modal.html' %}
+      {% endwith %}
 
     </div>
 

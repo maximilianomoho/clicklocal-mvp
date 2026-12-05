@@ -25,6 +25,21 @@ class BeneficioNoVigenteError(BeneficiosError):
     mensaje_publico = "El beneficio no está vigente."
 
 
+class BeneficioActivoExistenteError(BeneficiosError):
+    """El objetivo ya tiene una promoción activa administrable."""
+
+    mensaje_publico = (
+        "Este producto o publicación ya tiene un beneficio activo. "
+        "Editalo o eliminalo antes de crear otro."
+    )
+
+
+class LimiteBeneficiosExternosError(BeneficiosError):
+    """El comercio alcanzó el máximo de ofertas externas publicadas."""
+
+    mensaje_publico = "Un comercio puede tener hasta seis beneficios externos publicados."
+
+
 class CodigoNoDisponibleError(BeneficiosError):
     """No fue posible emitir un código válido."""
 

@@ -1,4 +1,5 @@
 <!doctype html>
+{% from "beneficios/_etiqueta.html" import beneficios_20_etiqueta %}
 <html lang="es">
 <head>
 <meta charset="utf-8">
@@ -147,9 +148,7 @@ input{
   background:var(--cream-2);
 }
 
-.preview-mode .main-grid{grid-template-columns:minmax(0,1fr)}
 .preview-banner{padding:12px 24px;background:#fff3cd;color:#664d03;text-align:center;font-weight:800;border-bottom:1px solid #ffecb5}
-.preview-options{margin:10px 0 0;padding-left:18px;color:var(--muted);font-size:12px;line-height:1.5}
 
 
 /* ==========================================================
@@ -2689,26 +2688,6 @@ input{
 
       </div>
 
-      {% if ofertas_beneficios_galeria and not es_preview %}
-        <section class="beneficios-20-gastro beneficios-20-gastro--menu" aria-labelledby="beneficios-menu-titulo">
-          <div class="beneficios-20-gastro__cabecera">
-            <div>
-              <p>OFERTAS VIGENTES</p>
-              <h2 id="beneficios-menu-titulo">Beneficios ClickLocal</h2>
-            </div>
-            <div class="beneficios-20-gastro__controles">
-              <button type="button" data-beneficios-gastro-anterior aria-label="Ver beneficios anteriores">&#8592;</button>
-              <button type="button" data-beneficios-gastro-siguiente aria-label="Ver más beneficios">&#8594;</button>
-            </div>
-          </div>
-          <div class="beneficios-20-gastro__carril" data-beneficios-gastro-carril>
-            {% for oferta in ofertas_beneficios_galeria %}
-              {% include 'beneficios/_producto_gastronomico.html' %}
-            {% endfor %}
-          </div>
-        </section>
-      {% endif %}
-
       <div
         id="menuSearchEmpty"
         class="menu-search-empty"
@@ -2752,9 +2731,17 @@ input{
               <article
                 class="featured-card {% if not producto.disponible %}no-disponible{% endif %}"
                 data-product
+                data-product-id="{{ producto.id }}"
                 data-name="{{ producto.nombre | lower }}"
                 {% if not es_preview %}onclick="abrirModal('modal-{{ producto.id }}')"{% endif %}
               >
+
+                {% if producto.beneficio_20_etiqueta %}
+                  <span class="beneficios-20-menu-accion" role="button" tabindex="0"
+                    data-beneficios-galeria-indice="{{ producto.beneficio_20_indice }}">
+                    {{ beneficios_20_etiqueta(producto.beneficio_20_etiqueta, producto.beneficio_20_tema | default('clara', true)) }}
+                  </span>
+                {% endif %}
 
                 <div class="featured-copy">
 
@@ -2860,15 +2847,24 @@ input{
             {% for producto in productos %}
 
               <article
+                id="producto-{{ producto.id }}"
                 class="
                   menu-card
                   {% if not producto.imagen_url %}no-image{% endif %}
                   {% if not producto.disponible %}no-disponible{% endif %}
                 "
                 data-product
+                data-product-id="{{ producto.id }}"
                 data-name="{{ (producto.nombre ~ ' ' ~ (producto.descripcion or '')) | lower }}"
                 onclick="abrirModal('modal-{{ producto.id }}')"
               >
+
+                {% if producto.beneficio_20_etiqueta %}
+                  <span class="beneficios-20-menu-accion" role="button" tabindex="0"
+                    data-beneficios-galeria-indice="{{ producto.beneficio_20_indice }}">
+                    {{ beneficios_20_etiqueta(producto.beneficio_20_etiqueta, producto.beneficio_20_tema | default('clara', true)) }}
+                  </span>
+                {% endif %}
 
                 <div class="menu-info">
 
@@ -2881,15 +2877,6 @@ input{
                       {{ producto.descripcion }}
                     </p>
                   {% endif %}
-
-                  {% if es_preview and producto.grupos_opciones %}
-                    <ul class="preview-options">
-                    {% for grupo in producto.grupos_opciones %}
-                      <li><strong>{{ grupo.nombre }}:</strong> {{ grupo.opciones | map(attribute='nombre') | join(', ') }}</li>
-                    {% endfor %}
-                    </ul>
-                  {% endif %}
-
 
                   <div class="menu-bottom">
 
@@ -3308,6 +3295,8 @@ input{
 <script>
 
 const carrito = {};
+let cotizacionBeneficiosPedido = null;
+let secuenciaCotizacionBeneficios = 0;
 
 const estadoCheckout = {
   nombre:"",
@@ -3814,6 +3803,8 @@ function actualizarDireccionEntrega(input){
 
   actualizarResumenCostoEnvio(bloque);
   actualizarEstadoFormaPago(bloque);
+  capturarEstadoCheckout(bloque.parentElement || bloque);
+  actualizarCotizacionBeneficiosPedido();
 
   const efectivo =
     bloque.querySelector(
@@ -4019,6 +4010,82 @@ function obtenerTotalPedido(){
 }
 
 
+function obtenerDescuentoBeneficiosPedido(){
+  return cotizacionBeneficiosPedido
+    ? Number(cotizacionBeneficiosPedido.descuento_beneficios || 0)
+    : 0;
+}
+
+
+function cotizacionBeneficioItem(item){
+  if(!cotizacionBeneficiosPedido || !Array.isArray(cotizacionBeneficiosPedido.detalle)){
+    return null;
+  }
+  return cotizacionBeneficiosPedido.detalle.find(function(cotizado){
+    return String(cotizado.id) === String(item.id) &&
+      Number(cotizado.cantidad) === Number(item.cantidad) &&
+      Number(cotizado.precio_unitario) === Number(item.precioUnitario);
+  }) || null;
+}
+
+
+function htmlPrecioCarrito(item, subtotal){
+  const cotizado = cotizacionBeneficioItem(item);
+  if(!cotizado || Number(cotizado.descuento_beneficio || 0) <= 0){
+    return formatearPesos(subtotal);
+  }
+  return '<span style="text-decoration:line-through;opacity:.65">' +
+    formatearPesos(Number(cotizado.subtotal_original)) +
+    '</span> <small style="display:block">Descuento: -' +
+    formatearPesos(Number(cotizado.descuento_beneficio)) +
+    '</small><strong>' +
+    formatearPesos(Number(cotizado.subtotal_final)) +
+    '</strong>';
+}
+
+
+async function actualizarCotizacionBeneficiosPedido(){
+  const items = Object.values(carrito);
+  if(!items.length){
+    cotizacionBeneficiosPedido = null;
+    return;
+  }
+  const modalidad = String(estadoCheckout.modalidad || "").toLowerCase();
+  const formaPago = String(estadoCheckout.formaPago || "").toLowerCase();
+  if(!["delivery", "retiro"].includes(modalidad) ||
+     !["efectivo", "transferencia"].includes(formaPago)){
+    cotizacionBeneficiosPedido = null;
+    return;
+  }
+  const secuencia = ++secuenciaCotizacionBeneficios;
+  try{
+    const respuesta = await fetch(
+      {{ url_for("gastronomia.cotizar_beneficios_pedido", comercio_id=comercio.id) | tojson }},
+      {
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({
+          modalidad:modalidad,
+          forma_pago:formaPago,
+          detalle:construirDetallePedidoParaRegistro()
+        })
+      }
+    );
+    const resultado = await respuesta.json();
+    if(secuencia !== secuenciaCotizacionBeneficios){ return; }
+    if(!respuesta.ok || !resultado.ok){
+      throw new Error(resultado.error || "No pudimos actualizar las promociones.");
+    }
+    cotizacionBeneficiosPedido = resultado;
+    actualizarCarrito(false);
+  }catch(error){
+    if(secuencia !== secuenciaCotizacionBeneficios){ return; }
+    cotizacionBeneficiosPedido = null;
+    console.error("Error cotizando Beneficios:", error);
+  }
+}
+
+
 function obtenerCostoEnvioPedido(bloque){
 
   if(!bloque){
@@ -4200,7 +4267,8 @@ function obtenerTotalFinalPedido(bloque){
   return (
     obtenerTotalPedido() +
     obtenerCostoEnvioPedido(bloque) -
-    obtenerDescuentoPagoPedido(bloque)
+    obtenerDescuentoPagoPedido(bloque) -
+    obtenerDescuentoBeneficiosPedido()
   );
 }
 
@@ -4230,8 +4298,9 @@ function actualizarResumenDescuentoPago(bloque){
       'input[name^="forma-pago-"]'
     );
 
-  const descuento =
-    obtenerDescuentoPagoPedido(bloque);
+  const descuentoPago = obtenerDescuentoPagoPedido(bloque);
+  const descuentoBeneficios = obtenerDescuentoBeneficiosPedido();
+  const descuento = descuentoPago || descuentoBeneficios;
 
   let porcentaje = 0;
 
@@ -4263,11 +4332,9 @@ function actualizarResumenDescuentoPago(bloque){
   info.hidden = false;
 
   if(etiqueta){
-    etiqueta.textContent =
-      formaPago +
-      " -" +
-      porcentaje +
-      "%";
+    etiqueta.textContent = descuentoPago > 0
+      ? formaPago + " -" + porcentaje + "%"
+      : "Beneficios ClickLocal";
   }
 
   if(valor){
@@ -4439,6 +4506,8 @@ function actualizarPagoEfectivo(input){
     input.closest(".cart-delivery-step");
 
   if(bloqueEntrega){
+    capturarEstadoCheckout(bloqueEntrega.parentElement || bloqueEntrega);
+    actualizarCotizacionBeneficiosPedido();
     actualizarResumenDescuentoPago(bloqueEntrega);
     actualizarResumenCostoEnvio(bloqueEntrega);
   }
@@ -5645,7 +5714,7 @@ function renderizarCarritoMobile(){
           '<div class="cart-item-bottom">' +
 
             '<div class="cart-item-price">' +
-              formatearPesos(subtotal) +
+              htmlPrecioCarrito(item, subtotal) +
             '</div>' +
 
             '<div class="cart-item-controls">' +
@@ -5692,6 +5761,9 @@ function renderizarCarritoMobile(){
       '<span class="cart-summary-discount-label"></span>' +
       '<strong class="cart-summary-discount-value"></strong>' +
     '</div>' +
+    (cotizacionBeneficiosPedido && cotizacionBeneficiosPedido.aviso_descuentos
+      ? '<p class="cart-item-note">' + escaparHtml(cotizacionBeneficiosPedido.aviso_descuentos) + '</p>'
+      : '') +
 
     '<div class="cart-delivery-cost-summary" hidden>' +
 
@@ -5978,7 +6050,7 @@ function actualizarContadoresMenu(){
 }
 
 
-function actualizarCarrito(){
+function actualizarCarrito(actualizarCotizacion){
   capturarEstadoCheckoutActivo();
 
   let cantidadTotal = 0;
@@ -6088,7 +6160,7 @@ function actualizarCarrito(){
           '<div class="cart-item-bottom">' +
 
             '<div class="cart-item-price">' +
-              formatearPesos(subtotal) +
+              htmlPrecioCarrito(item, subtotal) +
             '</div>' +
 
             '<div class="cart-item-controls">' +
@@ -6137,6 +6209,9 @@ function actualizarCarrito(){
       '<span class="cart-summary-discount-label"></span>' +
       '<strong class="cart-summary-discount-value"></strong>' +
     '</div>' +
+    (cotizacionBeneficiosPedido && cotizacionBeneficiosPedido.aviso_descuentos
+      ? '<p class="cart-item-note">' + escaparHtml(cotizacionBeneficiosPedido.aviso_descuentos) + '</p>'
+      : '') +
 
     '<div class="cart-delivery-cost-summary" hidden>' +
 
@@ -6366,6 +6441,9 @@ function actualizarCarrito(){
 
   inicializarSelectoresCompactos();
   restaurarEstadoCheckout(cart);
+  if(actualizarCotizacion !== false){
+    actualizarCotizacionBeneficiosPedido();
+  }
 }
 
 
@@ -6457,6 +6535,12 @@ function agregarProductoDesdeModal(modalId){
 
   cerrarModal(modalId);
 }
+
+window.setInterval(function(){
+  if(Object.keys(carrito).length){
+    actualizarCotizacionBeneficiosPedido();
+  }
+}, 60000);
 
 
 function abrirModal(id){
@@ -6625,21 +6709,12 @@ document.addEventListener(
 </script>
 {% endif %}
 
-<script>
-document.querySelectorAll('.beneficios-20-gastro').forEach(function (fila) {
-  var carril = fila.querySelector('[data-beneficios-gastro-carril]');
-  fila.querySelector('[data-beneficios-gastro-anterior]').addEventListener('click', function () {
-    carril.scrollBy({left: -carril.clientWidth * .8, behavior: 'smooth'});
-  });
-  fila.querySelector('[data-beneficios-gastro-siguiente]').addEventListener('click', function () {
-    carril.scrollBy({left: carril.clientWidth * .8, behavior: 'smooth'});
-  });
-});
-</script>
 
-{% with ofertas_beneficios=ofertas_beneficios_galeria, nombre_beneficios=comercio.nombre_negocio %}
-  {% include 'beneficios/_publico_modal.html' %}
-{% endwith %}
+{% if not es_preview %}
+  {% with ofertas_beneficios=ofertas_beneficios_galeria, nombre_beneficios=comercio.nombre_negocio %}
+    {% include 'beneficios/_publico_modal.html' %}
+  {% endwith %}
+{% endif %}
 
 
 <script>

@@ -2,6 +2,7 @@
   "use strict";
   const modal = document.getElementById("beneficios-20-modal");
   if (!modal) return;
+  const modalExternos = document.getElementById("beneficios-20-externos-modal");
   const $ = (selector) => modal.querySelector(selector);
   const formulario = $("#beneficios-20-formulario");
   const tipo = $("#beneficios-20-tipo");
@@ -14,19 +15,40 @@
   const inicioWrap = $("#beneficios-20-inicio-wrap");
   const diasPanel = $("#beneficios-20-dias");
   const horarioPanel = $("#beneficios-20-horario");
-  const cupoWrap = $("#beneficios-20-cupo-wrap");
   const estado = $("#beneficios-20-estado");
   const botonGuardar = formulario.querySelector('button[type="submit"]');
   const gestion = document.getElementById("beneficios-20-gestion");
   const listaOfertas = document.getElementById("beneficios-20-lista");
-  const estadoGestion = document.getElementById("beneficios-20-gestion-estado");
+  const botonEditar = document.getElementById("beneficios-20-editar");
+  const botonEliminar = document.getElementById("beneficios-20-eliminar");
+  const listaExternos = document.getElementById("beneficios-20-externos-lista");
+  const tarjetasExternas = document.getElementById("beneficios-20-externos-tarjetas");
+  const contadorExternos = document.getElementById("beneficios-20-externos-contador");
+  const botonCrearExterno = document.getElementById("beneficios-20-externos-crear");
+  const camposOfertaExterna = $("[data-oferta-externa-campos]");
+  const fotoOferta = $("#beneficios-20-oferta-foto");
+  const imagenOferta = $("#beneficios-20-oferta-imagen-url");
+  const nombreOferta = $("#beneficios-20-oferta-nombre");
+  const precioOferta = $("#beneficios-20-oferta-precio");
   let botonActual = null;
   let beneficioActual = null;
+  let beneficioActivo = null;
+  let gestionAmbigua = false;
+  let modoEdicion = false;
+  let ofertasCargadas = [];
   let enviando = false;
   let duracion = 7;
+  let metodosHistoricos = ["whatsapp"];
 
   function objetivoDelBoton(boton) {
     if (!boton) return null;
+    if (boton.dataset.ofertaExterna === "1" && boton.dataset.comercioId) {
+      return {
+        tipo: "comercio", id: boton.dataset.comercioId,
+        rutaCreacion: "/panel/gastronomia/beneficios-externos",
+        externa: true
+      };
+    }
     if (boton.dataset.gastronomiaProductoId) {
       return {
         tipo: "gastronomia_producto",
@@ -89,6 +111,19 @@
     valor.max = tipo.value === "porcentaje" ? "100" : "";
     textoPromocion.textContent = textos[tipo.value];
     etiqueta.textContent = textos[tipo.value];
+    actualizarPrecioExterno();
+  }
+
+  function actualizarPrecioExterno() {
+    const preview = $("[data-precio-externo-preview]");
+    if (!preview || camposOfertaExterna.hidden) return;
+    const original = Number(precioOferta.value);
+    const descuento = Number(valor.value);
+    const valido = tipo.value === "porcentaje" && original > 0 && descuento > 0;
+    preview.hidden = !valido;
+    if (!valido) return;
+    $("[data-precio-externo-original]").textContent = original.toLocaleString("es-AR", {style:"currency", currency:"ARS"});
+    $("[data-precio-externo-final]").textContent = (original * (100 - descuento) / 100).toLocaleString("es-AR", {style:"currency", currency:"ARS"});
   }
 
   function actualizarVigencia(recalcular = false) {
@@ -106,33 +141,175 @@
 
   function prepararCreacion() {
     beneficioActual = null;
+    modoEdicion = true;
     formulario.reset();
     duracion = 7;
     inicio.value = visible(new Date());
     fin.value = "";
     diasPanel.hidden = true;
     horarioPanel.hidden = true;
-    cupoWrap.hidden = true;
+    metodosHistoricos = ["whatsapp"];
     sincronizarDias();
     sincronizarHorario();
     $("#beneficios-20-modal-titulo").textContent = "Configurar beneficio";
     botonGuardar.textContent = "Guardar beneficio";
     actualizarPromocion();
     actualizarVigencia(true);
+    habilitarCampos(true);
+  }
+
+  function habilitarCampos(habilitados) {
+    $(".beneficios-20-modal__contenido").querySelectorAll(
+      "input, select, textarea, button"
+    ).forEach((control) => { control.disabled = !habilitados; });
+    $(".beneficios-20-modal__contenido").classList.toggle(
+      "beneficios-20-modal__contenido--protegido",
+      !habilitados
+    );
+  }
+
+  function actualizarControlesGestion() {
+    const hayUno = Boolean(beneficioActivo) && !gestionAmbigua;
+    botonEditar.disabled = !hayUno || modoEdicion;
+    botonEliminar.disabled = !hayUno;
+    botonGuardar.disabled = gestionAmbigua || (hayUno && !modoEdicion);
+  }
+
+  function precioFinalExterno(oferta) {
+    const original = Number(oferta.oferta_precio_original);
+    const valorOferta = Number(oferta.valor_descuento);
+    if (!(original > 0)) return "Precio a consultar";
+    if (oferta.tipo_descuento === "porcentaje" && valorOferta >= 0) {
+      return (original * (100 - valorOferta) / 100).toLocaleString("es-AR", {style:"currency", currency:"ARS"});
+    }
+    if (oferta.tipo_descuento === "monto_fijo" && valorOferta >= 0) {
+      return Math.max(0, original - valorOferta).toLocaleString("es-AR", {style:"currency", currency:"ARS"});
+    }
+    if (oferta.tipo_descuento === "precio_especial" && valorOferta >= 0) {
+      return valorOferta.toLocaleString("es-AR", {style:"currency", currency:"ARS"});
+    }
+    return "Consultar condiciones";
+  }
+
+  function renderizarExternos(ofertas) {
+    if (!listaExternos || !tarjetasExternas) return;
+    const externos = ofertas.filter((oferta) => oferta.oferta_externa && oferta.objetivo_tipo === "comercio");
+    const activos = externos.filter((oferta) => oferta.activo);
+    contadorExternos.textContent = `${activos.length}/6 publicados`;
+    botonCrearExterno.disabled = activos.length >= 6;
+    tarjetasExternas.replaceChildren();
+    externos.forEach((oferta) => {
+      const tarjeta = document.createElement("article");
+      tarjeta.className = "beneficios-20-externa-card";
+      const imagen = document.createElement("img");
+      imagen.src = oferta.oferta_imagen_url || "/img/mate1.jpg";
+      imagen.alt = oferta.oferta_nombre || "Oferta externa";
+      const cuerpo = document.createElement("div");
+      cuerpo.className = "beneficios-20-externa-card__cuerpo";
+      const nombre = document.createElement("h4");
+      nombre.textContent = oferta.oferta_nombre || oferta.titulo || "Oferta externa";
+      const detalle = document.createElement("p");
+      detalle.textContent = `${oferta.etiqueta || "Beneficio"} · ${Number(oferta.oferta_precio_original || 0).toLocaleString("es-AR", {style:"currency", currency:"ARS"})} → ${precioFinalExterno(oferta)}`;
+      const estadoTarjeta = document.createElement("p");
+      estadoTarjeta.className = "beneficios-20-externa-card__estado";
+      estadoTarjeta.textContent = oferta.activo ? "Publicado" : "Pausado";
+      const vigencia = document.createElement("p");
+      vigencia.textContent = `Vigencia: ${new Date(oferta.vigente_hasta).toLocaleDateString("es-AR")}`;
+      const acciones = document.createElement("div");
+      acciones.className = "beneficios-20-externa-card__acciones";
+      const editar = document.createElement("button");
+      editar.type = "button"; editar.textContent = "Editar";
+      editar.addEventListener("click", (evento) => {
+        evento.stopPropagation();
+        abrirConfiguracionExterna(oferta);
+      });
+      acciones.append(editar);
+      if (oferta.activo) {
+        const pausar = document.createElement("button");
+        pausar.type = "button"; pausar.textContent = "Pausar";
+        pausar.addEventListener("click", (evento) => {
+          evento.stopPropagation();
+          desactivarOferta(oferta);
+        });
+        acciones.append(pausar);
+      }
+      cuerpo.append(nombre, detalle, estadoTarjeta, vigencia, acciones);
+      tarjeta.append(imagen, cuerpo);
+      tarjeta.addEventListener("click", () => abrirConfiguracionExterna(oferta));
+      tarjetasExternas.append(tarjeta);
+    });
+  }
+
+  function abrirListaExternos(boton) {
+    botonActual = boton;
+    modal.hidden = true;
+    modalExternos.hidden = false;
+    document.body.classList.add("beneficios-20-modal-abierto");
+    renderizarExternos(ofertasCargadas);
+    modalExternos.querySelector(".beneficios-20-modal__cerrar").focus();
+  }
+
+  function abrirConfiguracionExterna(oferta = null) {
+    modalExternos.hidden = true;
+    modal.hidden = false;
+    document.body.classList.add("beneficios-20-modal-abierto");
+    if (oferta) {
+      beneficioActual = oferta;
+      camposOfertaExterna.hidden = false;
+      cargarOferta(oferta, true);
+    } else {
+      prepararCreacion();
+      camposOfertaExterna.hidden = false;
+      botonGuardar.textContent = "Publicar oferta externa";
+      listaOfertas.textContent = "Nuevo beneficio externo.";
+      actualizarControlesGestion();
+    }
+    estado.textContent = "Configuración local aislada.";
+    enviando = false;
+    modal.querySelector(".beneficios-20-modal__cerrar").focus();
+  }
+
+  function volverAListaExternos() {
+    modal.hidden = true;
+    modalExternos.hidden = false;
+    document.body.classList.add("beneficios-20-modal-abierto");
+    renderizarExternos(ofertasCargadas);
+    modalExternos.querySelector(".beneficios-20-modal__cerrar").focus();
+  }
+
+  function cerrarListaExternos() {
+    modalExternos.hidden = true;
+    document.body.classList.remove("beneficios-20-modal-abierto");
+    if (botonActual) botonActual.focus();
   }
 
   function abrir(boton, conservarFormulario = false) {
     botonActual = boton;
+    const externa = boton.dataset.ofertaExterna === "1";
+    if (externa && !conservarFormulario) {
+      abrirListaExternos(boton);
+      return;
+    }
     if (!conservarFormulario) prepararCreacion();
     $("#beneficios-20-producto").textContent = boton.dataset.producto || "Publicación";
+    camposOfertaExterna.hidden = !externa;
+    botonGuardar.textContent = externa ? "Publicar oferta externa" : "Guardar beneficio";
+    actualizarPrecioExterno();
+    mostrarBeneficioActual(ofertasCargadas);
     modal.hidden = false;
     document.body.classList.add("beneficios-20-modal-abierto");
     estado.textContent = "Configuración local aislada.";
     enviando = false;
-    botonGuardar.disabled = false;
+    actualizarControlesGestion();
     $(".beneficios-20-modal__cerrar").focus();
   }
   function cerrar() {
+    if (botonActual && botonActual.dataset.ofertaExterna === "1") {
+      volverAListaExternos();
+      return;
+    }
+    prepararCreacion();
+    mostrarBeneficioActual(ofertasCargadas);
     modal.hidden = true;
     document.body.classList.remove("beneficios-20-modal-abierto");
     if (botonActual) botonActual.focus();
@@ -140,8 +317,26 @@
 
   document.querySelectorAll(".beneficios-20-abrir-modal").forEach((boton) => boton.addEventListener("click", () => abrir(boton)));
   modal.querySelectorAll("[data-cerrar-modal]").forEach((boton) => boton.addEventListener("click", cerrar));
+  modalExternos?.querySelectorAll("[data-cerrar-lista-externos]").forEach((boton) => boton.addEventListener("click", cerrarListaExternos));
   tipo.addEventListener("change", actualizarPromocion);
   valor.addEventListener("input", actualizarPromocion);
+  precioOferta.addEventListener("input", actualizarPrecioExterno);
+  fotoOferta.addEventListener("change", async () => {
+    const archivo = fotoOferta.files && fotoOferta.files[0];
+    if (!archivo) return;
+    $("#beneficios-20-oferta-foto-estado").textContent = "Subiendo fotografía…";
+    const cuerpo = new FormData(); cuerpo.append("foto", archivo);
+    try {
+      const respuesta = await fetch("/panel/subir-foto-publicacion", {method:"POST", credentials:"same-origin", body:cuerpo});
+      const datos = await respuesta.json();
+      if (!respuesta.ok || !datos.url) throw new Error(datos.error || "No se pudo subir.");
+      imagenOferta.value = datos.url;
+      $("#beneficios-20-oferta-foto-estado").textContent = "Fotografía lista.";
+    } catch (error) {
+      imagenOferta.value = "";
+      $("#beneficios-20-oferta-foto-estado").textContent = error.message;
+    }
+  });
   modal.querySelectorAll('input[name="tema"]').forEach((radio) => radio.addEventListener("change", () => etiqueta.classList.toggle("oscura", radio.checked && radio.value === "oscura")));
   modal.querySelectorAll('input[name="inicio"]').forEach((radio) => radio.addEventListener("change", () => actualizarVigencia(true)));
   inicio.addEventListener("change", () => actualizarVigencia(true));
@@ -153,11 +348,10 @@
   }));
   modal.querySelectorAll('input[name="dias-modo"]').forEach((radio) => radio.addEventListener("change", sincronizarDias));
   modal.querySelectorAll('input[name="horario-modo"]').forEach((radio) => radio.addEventListener("change", sincronizarHorario));
-  modal.querySelectorAll('input[name="cupo-modo"]').forEach((radio) => radio.addEventListener("change", () => { cupoWrap.hidden = !(radio.checked && radio.value === "limitado"); }));
 
   formulario.addEventListener("submit", async (evento) => {
     evento.preventDefault();
-    if (enviando) return;
+    if (enviando || gestionAmbigua || (beneficioActivo && !modoEdicion)) return;
     const objetivo = objetivoDelBoton(botonActual);
     if (!objetivo) {
       estado.textContent = "No se pudo identificar el producto."; return;
@@ -184,7 +378,18 @@
     if (franja && horaDesde === horaHasta) {
       estado.textContent = "La franja horaria no puede abarcar cero horas."; return;
     }
-    const limitado = $('input[name="cupo-modo"]:checked').value === "limitado";
+    const modalidades = Array.from(
+      modal.querySelectorAll('input[name="modalidad"]:checked')
+    ).map((item) => item.value);
+    if (!modalidades.length) {
+      estado.textContent = "Seleccioná al menos una modalidad."; return;
+    }
+    const formasPago = Array.from(
+      modal.querySelectorAll('input[name="forma-pago-beneficio"]:checked')
+    ).map((item) => item.value);
+    if (!formasPago.length) {
+      estado.textContent = "Seleccioná al menos una forma de pago."; return;
+    }
     const payload = {
       titulo: textoPromocion.textContent, tipo_descuento: tipo.value,
       detalle_promocion: $("#beneficios-20-detalle-promocion").value.trim() || null,
@@ -192,11 +397,27 @@
       vigente_desde: fechaConZona(inicio.value), vigente_hasta: fechaConZona(fin.value),
       dias_modo: diasModo, dias_semana: dias, horario_modo: horarioModo,
       hora_desde: franja ? horaDesde : null, hora_hasta: franja ? horaHasta : null,
-      cupo_maximo: limitado ? $("#beneficios-20-cupo").value : null,
-      maximo_unidades_codigo: $("#beneficios-20-unidades").value,
-      mostrar_codigos_restantes: $("#beneficios-20-mostrar-restantes").checked,
-      tema_etiqueta: $('input[name="tema"]:checked').value, metodos: ["whatsapp"]
+      cupo_maximo: beneficioActual ? beneficioActual.cupo_maximo : null,
+      maximo_unidades_codigo: beneficioActual ? beneficioActual.maximo_unidades_codigo : 1,
+      mostrar_codigos_restantes: beneficioActual ? beneficioActual.mostrar_codigos_restantes : false,
+      tema_etiqueta: $('input[name="tema"]:checked').value,
+      metodos: metodosHistoricos,
+      modalidades,
+      formas_pago: formasPago,
+      hasta_agotar_stock: $("#beneficios-20-hasta-agotar-stock").checked,
+      mostrar_cuenta_regresiva: $("#beneficios-20-cuenta-regresiva").checked
     };
+    if (objetivo.externa) {
+      if (!imagenOferta.value || !nombreOferta.value.trim() || !(Number(precioOferta.value) > 0)) {
+        estado.textContent = "Completá la fotografía, el nombre y el precio original.";
+        return;
+      }
+      payload.oferta_externa = true;
+      payload.oferta_imagen_url = imagenOferta.value;
+      payload.oferta_nombre = nombreOferta.value.trim();
+      payload.oferta_precio_original = precioOferta.value;
+      payload.metodos = ["whatsapp"];
+    }
     payload.objetivo_tipo = objetivo.tipo;
     payload.objetivo_id = objetivo.id;
     if (objetivo.tipo === "publicacion") payload.publicacion_id = objetivo.id;
@@ -219,11 +440,14 @@
       let badge = item && item.querySelector("[data-beneficio-etiqueta]");
       if (!badge && item) { badge = document.createElement("span"); badge.className = "beneficios-20-etiqueta"; badge.dataset.beneficioEtiqueta = ""; item.querySelector("h3, h2").after(badge); }
       if (badge) badge.textContent = datos.beneficio.etiqueta;
-      estado.textContent = beneficioActual
-        ? "Oferta actualizada correctamente."
-        : "Beneficio guardado correctamente.";
+      const estabaEditando = Boolean(beneficioActual);
+      beneficioActual = datos.beneficio;
+      estado.textContent = datos.mensaje || (estabaEditando
+        ? "Beneficio actualizado correctamente."
+        : "Beneficio creado correctamente.");
+      enviando = false;
       await cargarOfertas();
-      setTimeout(cerrar, 700);
+      if (objetivo.externa) volverAListaExternos();
     } catch (error) {
       estado.textContent = error.message || "No se pudo guardar.";
       enviando = false;
@@ -236,20 +460,11 @@
     if (radio) radio.checked = true;
   }
 
-  function botonParaOferta(oferta) {
-    const atributo = oferta.objetivo_tipo === "gastronomia_producto"
-      ? "data-gastronomia-producto-id"
-      : "data-publicacion-id";
-    return document.querySelector(
-      `.beneficios-20-abrir-modal[${atributo}="${CSS.escape(oferta.objetivo_id)}"]`
-    );
-  }
-
-  function editarOferta(oferta) {
-    const botonObjetivo = botonParaOferta(oferta);
-    if (!botonObjetivo || !oferta.activo) return;
+  function cargarOferta(oferta, editable) {
+    if (!botonActual || !oferta || !oferta.activo || gestionAmbigua) return;
     formulario.reset();
     beneficioActual = oferta;
+    modoEdicion = editable;
     tipo.value = oferta.tipo_descuento;
     valor.value = oferta.valor_descuento === null ? "" : oferta.valor_descuento;
     $("#beneficios-20-detalle-promocion").value = oferta.detalle_promocion || "";
@@ -269,23 +484,49 @@
     $("#beneficios-20-hora-desde").value = oferta.hora_desde || "";
     $("#beneficios-20-hora-hasta").value = oferta.hora_hasta || "";
     sincronizarHorario();
-    const limitado = oferta.cupo_maximo !== null;
-    seleccionarRadio("cupo-modo", limitado ? "limitado" : "sin-limite");
-    cupoWrap.hidden = !limitado;
-    $("#beneficios-20-cupo").value = oferta.cupo_maximo || 50;
-    $("#beneficios-20-unidades").value = oferta.maximo_unidades_codigo;
-    $("#beneficios-20-mostrar-restantes").checked = oferta.mostrar_codigos_restantes;
+    metodosHistoricos = Array.isArray(oferta.metodos) && oferta.metodos.length
+      ? oferta.metodos.slice() : ["whatsapp"];
+    const modalidades = Array.isArray(oferta.modalidades)
+      ? oferta.modalidades : ["delivery", "retiro", "presencial"];
+    modal.querySelectorAll('input[name="modalidad"]').forEach((item) => {
+      item.checked = modalidades.includes(item.value);
+    });
+    const formasPago = Array.isArray(oferta.formas_pago)
+      ? oferta.formas_pago : ["efectivo", "transferencia"];
+    modal.querySelectorAll('input[name="forma-pago-beneficio"]').forEach((item) => {
+      item.checked = formasPago.includes(item.value);
+    });
+    $("#beneficios-20-hasta-agotar-stock").checked = Boolean(oferta.hasta_agotar_stock);
+    $("#beneficios-20-cuenta-regresiva").checked = Boolean(oferta.mostrar_cuenta_regresiva);
+    if (oferta.oferta_externa) {
+      camposOfertaExterna.hidden = false;
+      imagenOferta.value = oferta.oferta_imagen_url || "";
+      nombreOferta.value = oferta.oferta_nombre || "";
+      precioOferta.value = oferta.oferta_precio_original || "";
+      $("#beneficios-20-oferta-foto-estado").textContent = imagenOferta.value ? "Fotografía guardada." : "Elegí una fotografía.";
+      actualizarPrecioExterno();
+    }
     seleccionarRadio("tema", oferta.tema_etiqueta);
-    $("#beneficios-20-modal-titulo").textContent = "Editar beneficio";
-    botonGuardar.textContent = "Guardar nueva edición";
+    $("#beneficios-20-modal-titulo").textContent = editable
+      ? "Editar beneficio"
+      : "Beneficio configurado";
+    botonGuardar.textContent = "Guardar beneficio";
     actualizarPromocion();
     actualizarVigencia(false);
-    abrir(botonObjetivo, true);
+    habilitarCampos(editable);
+    if (editable) estado.textContent = "Editando el beneficio activo.";
+    actualizarControlesGestion();
+  }
+
+  function editarOferta(oferta) {
+    cargarOferta(oferta, true);
   }
 
   async function desactivarOferta(oferta) {
-    if (!oferta.activo || !window.confirm("¿Desactivar esta oferta?")) return;
-    estadoGestion.textContent = "Desactivando…";
+    if (!oferta.activo || !window.confirm(
+      "¿Eliminar este beneficio? Dejará de mostrarse públicamente, pero los códigos emitidos y su historial se conservarán."
+    )) return;
+    estado.textContent = "Eliminando beneficio…";
     try {
       const respuesta = await fetch(
         "/panel/beneficios/" + encodeURIComponent(oferta.id) + "/desactivar",
@@ -296,43 +537,60 @@
       );
       const datos = await respuesta.json();
       if (!respuesta.ok) throw new Error(datos.mensaje || "No se pudo desactivar.");
-      estadoGestion.textContent = datos.mensaje;
+      estado.textContent = datos.mensaje || "Beneficio eliminado correctamente.";
+      beneficioActual = null;
+      beneficioActivo = null;
+      prepararCreacion();
       await cargarOfertas();
+      const objetivo = objetivoDelBoton(botonActual);
+      const quedanActivos = ofertasCargadas.some((item) => item.activo
+        && objetivo && item.objetivo_tipo === objetivo.tipo && item.objetivo_id === objetivo.id);
+      if (!quedanActivos && botonActual) {
+        const contenedor = botonActual.closest(".panel-publicacion-item, .beneficios-20-demo-publicacion");
+        const distintivo = contenedor && contenedor.querySelector("[data-beneficio-etiqueta]");
+        if (distintivo) distintivo.remove();
+      }
     } catch (error) {
-      estadoGestion.textContent = error.message || "No se pudo desactivar.";
+      estado.textContent = error.message || "No se pudo desactivar.";
     }
   }
 
-  function mostrarOfertas(ofertas) {
-    listaOfertas.replaceChildren();
-    ofertas = ofertas.filter((oferta) => Boolean(botonParaOferta(oferta)));
-    if (!ofertas.length) {
-      listaOfertas.textContent = "Todavía no hay ofertas configuradas.";
+  function mostrarBeneficioActual(ofertas) {
+    const objetivo = objetivoDelBoton(botonActual);
+    gestion.classList.remove("advertencia");
+    gestionAmbigua = false;
+    beneficioActivo = null;
+    if (!objetivo) {
+      listaOfertas.textContent = "Seleccioná un producto o publicación.";
+      actualizarControlesGestion();
       return;
     }
-    ofertas.forEach((oferta) => {
-      const item = document.createElement("article");
-      const tituloOferta = document.createElement("strong");
-      tituloOferta.textContent = oferta.etiqueta + " — " + (oferta.activo ? "Activa" : "Desactivada");
-      const detalle = document.createElement("p");
-      const nombreObjetivo = oferta.objetivo_tipo === "gastronomia_producto"
-        ? "Producto gastronómico"
-        : "Publicación";
-      detalle.textContent = `${nombreObjetivo} ${oferta.objetivo_id} · Edición ${oferta.numero_edicion}`;
-      item.append(tituloOferta, detalle);
-      if (oferta.activo) {
-        const editar = document.createElement("button");
-        editar.type = "button";
-        editar.textContent = "Editar";
-        editar.addEventListener("click", () => editarOferta(oferta));
-        const desactivar = document.createElement("button");
-        desactivar.type = "button";
-        desactivar.textContent = "Desactivar";
-        desactivar.addEventListener("click", () => desactivarOferta(oferta));
-        item.append(editar, desactivar);
-      }
-      listaOfertas.append(item);
-    });
+    if (objetivo.externa) {
+      listaOfertas.textContent = "Configuración de beneficio externo.";
+      actualizarControlesGestion();
+      return;
+    }
+    const activas = ofertas.filter((oferta) => oferta.activo
+      && oferta.objetivo_tipo === objetivo.tipo && oferta.objetivo_id === objetivo.id);
+    if (!activas.length) {
+      prepararCreacion();
+      listaOfertas.textContent = "Sin beneficio activo · Listo para configurar";
+      actualizarControlesGestion();
+      return;
+    }
+    if (activas.length > 1) {
+      gestionAmbigua = true;
+      modoEdicion = false;
+      beneficioActual = null;
+      habilitarCampos(false);
+      gestion.classList.add("advertencia");
+      listaOfertas.textContent = `Advertencia: hay ${activas.length} beneficios activos. No se puede editar ni eliminar desde este modal hasta resolver cuál corresponde.`;
+      actualizarControlesGestion();
+      return;
+    }
+    beneficioActivo = activas[0];
+    listaOfertas.textContent = beneficioActivo.etiqueta + " · Activo";
+    cargarOferta(beneficioActivo, false);
   }
 
   async function cargarOfertas() {
@@ -341,12 +599,26 @@
       const respuesta = await fetch("/panel/beneficios", { credentials: "same-origin" });
       const datos = await respuesta.json();
       if (!respuesta.ok) throw new Error(datos.mensaje || "No se pudieron cargar las ofertas.");
-      mostrarOfertas(datos.beneficios);
+      ofertasCargadas = datos.beneficios;
+      if (modalExternos && !modalExternos.hidden) {
+        renderizarExternos(ofertasCargadas);
+      } else {
+        mostrarBeneficioActual(ofertasCargadas);
+      }
     } catch (error) {
       listaOfertas.textContent = error.message || "No se pudieron cargar las ofertas.";
     }
   }
-  document.addEventListener("keydown", (evento) => { if (evento.key === "Escape" && !modal.hidden) cerrar(); });
+  botonEditar.addEventListener("click", () => editarOferta(beneficioActivo));
+  botonEliminar.addEventListener("click", () => desactivarOferta(beneficioActivo));
+  botonCrearExterno?.addEventListener("click", () => {
+    abrirConfiguracionExterna();
+  });
+  document.addEventListener("keydown", (evento) => {
+    if (evento.key !== "Escape") return;
+    if (modalExternos && !modalExternos.hidden) cerrarListaExternos();
+    else if (!modal.hidden) cerrar();
+  });
   inicio.value = visible(new Date()); actualizarPromocion(); actualizarVigencia(true); sincronizarDias(); sincronizarHorario();
   cargarOfertas();
 })();

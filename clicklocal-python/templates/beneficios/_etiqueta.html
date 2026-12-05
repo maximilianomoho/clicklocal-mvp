@@ -1,8 +1,8 @@
 {# Componente visual reutilizable de Beneficios ClickLocal 2.0. #}
-{% macro beneficios_20_etiqueta(texto) -%}
+{% macro beneficios_20_etiqueta(texto, tema='clara') -%}
   {% if texto %}
     <span
-      class="beneficios-20-etiqueta beneficios-20-etiqueta--superior-derecha"
+      class="beneficios-20-etiqueta beneficios-20-etiqueta--superior-derecha{% if tema == 'oscura' %} beneficios-20-etiqueta--oscura{% endif %}"
       aria-label="Beneficio ClickLocal: {{ texto|e }}"
     >
       <span class="beneficios-20-etiqueta__icono" aria-hidden="true">🏷</span>

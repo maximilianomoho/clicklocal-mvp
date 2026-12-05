@@ -60,16 +60,29 @@ class ServicioBeneficios:
 
         if beneficio.objetivo.tipo is not TipoObjetivo.PUBLICACION:
             raise BeneficioNoEncontradoError(beneficio.objetivo.id)
-        return self.crear_beneficio(beneficio)
+        return self._crear_beneficio_unico(beneficio)
 
     def crear_para_producto(self, beneficio: Beneficio) -> Beneficio:
         if beneficio.objetivo.tipo is not TipoObjetivo.GASTRONOMIA_PRODUCTO:
             raise BeneficioNoEncontradoError(beneficio.objetivo.id)
-        return self.crear_beneficio(beneficio)
+        return self._crear_beneficio_unico(beneficio)
 
     def crear_para_comercio(self, beneficio: Beneficio) -> Beneficio:
         if beneficio.objetivo.tipo is not TipoObjetivo.COMERCIO:
             raise BeneficioNoEncontradoError(beneficio.objetivo.id)
+        if beneficio.oferta_externa:
+            validar_beneficio(beneficio)
+            if not self._repositorio.objetivo_pertenece_a_comercio(
+                beneficio.objetivo, beneficio.comercio_id
+            ):
+                raise BeneficioNoEncontradoError(beneficio.objetivo.id)
+            crear_limitado = getattr(self._repositorio, "crear_beneficio_externo_limitado", None)
+            if crear_limitado is not None:
+                return crear_limitado(beneficio, 6)
+            actuales = self.listar_del_comercio(beneficio.comercio_id)
+            if sum(1 for item in actuales if item.oferta_externa and item.activo) >= 6:
+                from .errors import LimiteBeneficiosExternosError
+                raise LimiteBeneficiosExternosError()
         return self.crear_beneficio(beneficio)
 
     def crear_beneficio(self, beneficio: Beneficio) -> Beneficio:
@@ -82,6 +95,17 @@ class ServicioBeneficios:
         ):
             raise BeneficioNoEncontradoError(beneficio.objetivo.id)
         return self._repositorio.crear_beneficio(beneficio)
+
+    def _crear_beneficio_unico(self, beneficio: Beneficio) -> Beneficio:
+        """Valida pertenencia y delega la exclusión atómica por objetivo."""
+
+        validar_beneficio(beneficio)
+        if not self._repositorio.objetivo_pertenece_a_comercio(
+            beneficio.objetivo,
+            beneficio.comercio_id,
+        ):
+            raise BeneficioNoEncontradoError(beneficio.objetivo.id)
+        return self._repositorio.crear_beneficio_unico(beneficio)
 
     def listar_del_comercio(self, comercio_id: str) -> tuple[Beneficio, ...]:
         comercio_normalizado = str(comercio_id or "").strip()
