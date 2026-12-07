@@ -79,11 +79,26 @@
     return fecha && !Number.isNaN(fecha.getTime()) ? visible(fecha) : "";
   };
   const sumar = (fecha, dias) => { const copia = new Date(fecha); copia.setDate(copia.getDate() + dias); return copia; };
+  const fechaInicioProgramadaConZona = (texto) => {
+    const fecha = leer(texto);
+    if (!fecha) return "";
+    return iso(fecha) + "T00:00:00-03:00";
+  };
   const fechaConZona = (texto) => {
     const fecha = leer(texto);
     if (!fecha) return "";
     // La fecha elegida es inclusiva; el dominio conserva un límite exclusivo.
     return iso(sumar(fecha, 1)) + "T00:00:00-03:00";
+  };
+  const inicioEsMedianocheArgentina = (texto) => {
+    const fecha = new Date(String(texto || ""));
+    if (Number.isNaN(fecha.getTime())) return false;
+    const partes = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Argentina/Cordoba",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+    }).formatToParts(fecha);
+    const valores = Object.fromEntries(partes.map((parte) => [parte.type, parte.value]));
+    return valores.hour === "00" && valores.minute === "00" && valores.second === "00";
   };
 
   function sincronizarDias() {
@@ -392,11 +407,13 @@
     if (!formasPago.length) {
       estado.textContent = "Seleccioná al menos una forma de pago."; return;
     }
+    const inicioInmediato = $('input[name="inicio"]:checked').value === "inmediato";
     const payload = {
       titulo: textoPromocion.textContent, tipo_descuento: tipo.value,
       detalle_promocion: $("#beneficios-20-detalle-promocion").value.trim() || null,
       valor_descuento: conValor ? valor.value : null,
-      vigente_desde: fechaConZona(inicio.value), vigente_hasta: fechaConZona(fin.value),
+      vigente_desde: inicioInmediato ? new Date().toISOString() : fechaInicioProgramadaConZona(inicio.value),
+      vigente_hasta: fechaConZona(fin.value),
       dias_modo: diasModo, dias_semana: dias, horario_modo: horarioModo,
       hora_desde: franja ? horaDesde : null, hora_hasta: franja ? horaHasta : null,
       cupo_maximo: beneficioActual ? beneficioActual.cupo_maximo : null,
@@ -476,7 +493,8 @@
       : null;
     if (finExclusivo && !Number.isNaN(finExclusivo.getTime())) finExclusivo.setDate(finExclusivo.getDate() - 1);
     fin.value = finExclusivo && !Number.isNaN(finExclusivo.getTime()) ? visible(finExclusivo) : "";
-    seleccionarRadio("inicio", "programado");
+    const inicioProgramado = inicioEsMedianocheArgentina(oferta.vigente_desde);
+    seleccionarRadio("inicio", inicioProgramado ? "programado" : "inmediato");
     const todos = oferta.dias_semana.length === 7;
     seleccionarRadio("dias-modo", todos ? "todos" : "especificos");
     diasPanel.hidden = todos;
