@@ -3506,19 +3506,50 @@ def inicio():
             )
             for item in comercios_para_descubrir
         }
+        for item in publicaciones_beneficios:
+            comercio_id_item = str(item.get("comercio_id") or "")
+            nombre_item = str(
+                item.get("nombre_negocio")
+                or item.get("comercio_nombre")
+                or item.get("nombre_comercio")
+                or ""
+            ).strip()
+            if comercio_id_item and nombre_item:
+                nombres_comercio.setdefault(comercio_id_item, nombre_item)
         for beneficio in vigentes:
             oferta = _oferta_beneficio_publica(beneficio)
             publicacion = publicaciones_por_id.get(str(beneficio.objetivo.id))
             if publicacion:
                 precio_original = precio_publicacion_comprable(publicacion.get("precio"))
+                precio_final = (
+                    calcular_precio_con_beneficio(precio_original, beneficio)
+                    if precio_original is not None else None
+                )
                 oferta.update({
                     "imagen_url": imagen_principal_publicacion(publicacion),
                     "producto_nombre": str(publicacion.get("nombre") or beneficio.titulo),
                     "comercio_nombre": str(publicacion.get("comercio_nombre") or nombres_comercio.get(str(beneficio.comercio_id)) or "ClickLocal"),
                     "precio_original_mostrar": formatear_precio(precio_original),
-                    "precio_final_mostrar": formatear_precio(
-                        calcular_precio_con_beneficio(precio_original, beneficio)
-                    ) if precio_original is not None else "Consultar precio",
+                    "precio_final_mostrar": formatear_precio(precio_final) if precio_final is not None else "Consultar precio",
+                    "ahorro_mostrar": formatear_precio(max(precio_original - precio_final, Decimal("0.00"))) if precio_final is not None else "",
+                })
+            else:
+                precio_original = beneficio.oferta_precio_original if beneficio.oferta_externa else None
+                precio_final = (
+                    calcular_precio_con_beneficio(precio_original, beneficio)
+                    if precio_original is not None else None
+                )
+                oferta.update({
+                    "imagen_url": beneficio.oferta_imagen_url if beneficio.oferta_externa else None,
+                    "producto_nombre": (
+                        beneficio.oferta_nombre
+                        if beneficio.oferta_externa and beneficio.oferta_nombre
+                        else beneficio.titulo
+                    ),
+                    "comercio_nombre": nombres_comercio.get(str(beneficio.comercio_id)) or "ClickLocal",
+                    "precio_original_mostrar": formatear_precio(precio_original) if precio_original is not None else "",
+                    "precio_final_mostrar": formatear_precio(precio_final) if precio_final is not None else "",
+                    "ahorro_mostrar": formatear_precio(max(precio_original - precio_final, Decimal("0.00"))) if precio_final is not None else "",
                 })
             oferta["indice_galeria"] = len(ofertas)
             ofertas.append(oferta)
@@ -5802,20 +5833,26 @@ def panel():
                 datetime.datetime.now(datetime.timezone.utc),
             )
         ) if objetivos_beneficios else ()
-        por_publicacion = {
-            beneficio.objetivo.id: beneficio for beneficio in vigentes
-            if beneficio.comercio_id == str(comercio_id)
-        }
+        por_publicacion = {}
+        for beneficio in vigentes:
+            if beneficio.comercio_id == str(comercio_id):
+                por_publicacion.setdefault(str(beneficio.objetivo.id), []).append(beneficio)
         for publicacion in publicaciones:
-            beneficio = por_publicacion.get(str(publicacion.get("id") or ""))
-            publicacion["beneficio_20"] = beneficio
+            beneficios = por_publicacion.get(str(publicacion.get("id") or ""), [])
+            publicacion["beneficios_20"] = beneficios
+            publicacion["beneficio_20"] = beneficios[0] if len(beneficios) == 1 else None
+            publicacion["beneficio_20_cantidad"] = len(beneficios)
+            publicacion["beneficio_20_estado"] = "multiple" if len(beneficios) > 1 else "activo" if beneficios else "sin_beneficio"
             publicacion["beneficio_20_etiqueta"] = (
-                texto_etiqueta_beneficio(beneficio) if beneficio else None
+                texto_etiqueta_beneficio(beneficios[0]) if len(beneficios) == 1 else None
             )
     except Exception as error:
         print("AVISO BENEFICIOS PANEL:", type(error), error, flush=True)
         for publicacion in publicaciones:
+            publicacion["beneficios_20"] = []
             publicacion["beneficio_20"] = None
+            publicacion["beneficio_20_cantidad"] = 0
+            publicacion["beneficio_20_estado"] = "sin_beneficio"
             publicacion["beneficio_20_etiqueta"] = None
 
     # ============================================================
@@ -8475,9 +8512,9 @@ def detalle(publicacion_id):
 
                 fecha_fin = beneficio.vigente_hasta.astimezone(
                     ZoneInfo(beneficio.zona_horaria)
-                )
+                ) - datetime.timedelta(days=1)
                 condiciones.append(
-                    f"Hasta el {fecha_fin.strftime('%d/%m/%Y a las %H:%M')} "
+                    f"Hasta el {fecha_fin.strftime('%d/%m/%Y')} "
                     f"({beneficio.zona_horaria})"
                 )
 
@@ -8495,6 +8532,14 @@ def detalle(publicacion_id):
                 )
 
             ofertas_beneficios = tuple(ofertas_por_id.values())
+            precio_base = precio_publicacion_comprable(publicacion_encontrada.get("precio"))
+            for oferta in ofertas_por_id.values():
+                if precio_base is None:
+                    continue
+                precio_final = calcular_precio_con_beneficio(precio_base, oferta["beneficio"])
+                oferta["precio_original_mostrar"] = formatear_precio(precio_base)
+                oferta["precio_final_mostrar"] = formatear_precio(precio_final)
+                oferta["ahorro_mostrar"] = formatear_precio(max(precio_base - precio_final, Decimal("0.00")))
         except Exception as error_beneficios:
             print(
                 "ERROR cargando beneficios del detalle:",

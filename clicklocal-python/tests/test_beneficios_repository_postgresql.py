@@ -4,14 +4,17 @@ from decimal import Decimal
 from uuid import uuid4
 
 import psycopg
+import pytest
 
+from beneficios.errors import BeneficioActivoExistenteError
 from beneficios.repository import (
     RepositorioBeneficiosPostgresql,
     _beneficio_desde_fila,
 )
 from beneficios.services import ServicioBeneficios
 from beneficios.types import (
-    Beneficio, ConsultaBeneficios, MetodoUtilizacion, ObjetivoBeneficio, TemaEtiqueta,
+    Beneficio, ConsultaBeneficios, MetodoUtilizacion, ModalidadBeneficio,
+    ObjetivoBeneficio, TemaEtiqueta,
     TipoDescuento, TipoObjetivo,
 )
 
@@ -84,6 +87,11 @@ def fila_beneficio_2a(**cambios):
         "permite_whatsapp": True,
         "permite_qr": True,
         "permite_carrito": False,
+        "permite_delivery": True,
+        "permite_retiro": False,
+        "permite_presencial": True,
+        "hasta_agotar_stock": True,
+        "mostrar_cuenta_regresiva": True,
     }
     fila.update(cambios)
     return fila
@@ -143,6 +151,12 @@ def test_unitario_deserializa_oferta_general_con_id_del_comercio():
         TipoObjetivo.COMERCIO,
         beneficio.comercio_id,
     )
+    assert beneficio.modalidades == frozenset({
+        ModalidadBeneficio.DELIVERY,
+        ModalidadBeneficio.PRESENCIAL,
+    })
+    assert beneficio.hasta_agotar_stock is True
+    assert beneficio.mostrar_cuenta_regresiva is True
 
 
 def test_unitario_consulta_comercio_y_conserva_ofertas_multiples():
@@ -188,6 +202,41 @@ def test_unitario_lista_solo_ultima_revision_por_serie_y_comercio():
     assert "distinct on (b.serie_id)" in cursor.consulta
     assert "b.comercio_id = %s" in cursor.consulta
     assert cursor.parametros == (fila["comercio_id"],)
+
+
+def test_unitario_creacion_unica_bloquea_objetivo_y_comprueba_activos():
+    fila = fila_beneficio_2a(
+        tipo_objetivo="publicacion",
+        publicacion_id="30000000-0000-4000-8000-000000000001",
+    )
+    cursor = CursorSecuencia([{"existe": False}, fila])
+    repositorio = RepositorioBeneficiosPostgresql(
+        lambda: ConexionUnitaria(cursor)
+    )
+
+    creado = repositorio.crear_beneficio_unico(_beneficio_desde_fila(fila))
+
+    assert creado.id == fila["id"]
+    assert "pg_advisory_xact_lock" in cursor.consultas[0][0]
+    assert "publicacion_id = %s and activo" in cursor.consultas[1][0]
+    assert "insert into public.beneficios" in cursor.consultas[2][0]
+
+
+def test_unitario_creacion_unica_rechaza_activo_sin_insertar():
+    fila = fila_beneficio_2a(
+        tipo_objetivo="gastronomia_producto",
+        gastronomia_producto_id="30000000-0000-4000-8000-000000000002",
+    )
+    cursor = CursorSecuencia([{"existe": True}])
+    repositorio = RepositorioBeneficiosPostgresql(
+        lambda: ConexionUnitaria(cursor)
+    )
+
+    with pytest.raises(BeneficioActivoExistenteError):
+        repositorio.crear_beneficio_unico(_beneficio_desde_fila(fila))
+
+    assert len(cursor.consultas) == 2
+    assert "gastronomia_producto_id = %s and activo" in cursor.consultas[1][0]
 
 
 def test_unitario_edicion_desactiva_anterior_e_inserta_revision_historica():

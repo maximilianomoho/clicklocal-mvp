@@ -27,6 +27,7 @@
         <span class="beneficios-carrusel__comercio">{{ oferta.comercio_nombre }}</span>
         <strong class="beneficios-carrusel__producto">{{ oferta.producto_nombre }}</strong>
         <span class="beneficios-carrusel__precios"><del>{{ oferta.precio_original_mostrar }}</del><b>{{ oferta.precio_final_mostrar }}</b></span>
+        {% if oferta.ahorro_mostrar %}<span class="beneficios-carrusel__ahorro">Ahorrás {{ oferta.ahorro_mostrar }}</span>{% endif %}
         {% if oferta.beneficio.mostrar_cuenta_regresiva %}<span class="beneficios-carrusel__cuenta" data-beneficios-cuenta-regresiva role="status">Calculando…</span>{% endif %}
         {% if oferta.beneficio.hasta_agotar_stock %}<span class="beneficios-carrusel__stock">Hasta agotar stock</span>{% endif %}
         <span class="beneficios-carrusel__ver">Ver beneficio</span>

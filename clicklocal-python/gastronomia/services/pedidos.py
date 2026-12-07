@@ -6,6 +6,15 @@ import math
 import unicodedata
 
 from config.supabase_config import supabase_admin
+from beneficios.errors import ValidacionBeneficioError
+from beneficios.rules import desglosar_total_con_beneficio, esta_dentro_de_condiciones
+from beneficios.types import (
+    ConsultaBeneficios,
+    FormaPagoBeneficio,
+    ModalidadBeneficio,
+    ObjetivoBeneficio,
+    TipoObjetivo,
+)
 
 from .delivery import DeliveryError, seleccionar_franja
 
@@ -549,6 +558,8 @@ def generar_texto_whatsapp(
     descuento,
     descuento_pct_aplicado,
     total,
+    descuento_beneficios=0,
+    descuento_pago=0,
 ):
     lineas = [
         f'Pedido para {comercio.get("nombre_negocio") or ""}',
@@ -576,7 +587,12 @@ def generar_texto_whatsapp(
 
     lineas.append("Productos: " + _pesos(subtotal))
 
-    if descuento > 0:
+    if descuento_beneficios > 0:
+        lineas.append(
+            "Beneficios ClickLocal: -" + _pesos(descuento_beneficios)
+        )
+
+    if descuento_pago > 0:
         medio_descuento = (
             "efectivo" if forma_pago == "efectivo" else "transferencia"
         )
@@ -586,7 +602,7 @@ def generar_texto_whatsapp(
             + " ("
             + f"{descuento_pct_aplicado:g}"
             + "%): -"
-            + _pesos(descuento)
+            + _pesos(descuento_pago)
         )
 
     if modalidad == "delivery":
@@ -642,6 +658,8 @@ def crear_pedido(
     idempotency_key=None,
     idempotency_fingerprint=None,
     modalidad_gestion=None,
+    servicio_beneficios=None,
+    solo_cotizar=False,
 ):
     """Crea pedidos sobre un modelo único; ClickLocal conserva sus validaciones."""
     db = cliente_supabase or supabase_admin
@@ -732,6 +750,20 @@ def crear_pedido(
         raise PedidoError("El comercio no está recibiendo pedidos.")
     configuracion = configuraciones[0]
 
+    descuento_pago_pct = 0.0
+    try:
+        if aplicar_condiciones_comerciales and forma_pago == "efectivo":
+            descuento_pago_pct = float(
+                configuracion.get("descuento_efectivo_pct") or 0
+            )
+        elif aplicar_condiciones_comerciales and forma_pago == "transferencia":
+            descuento_pago_pct = float(
+                configuracion.get("descuento_transferencia_pct") or 0
+            )
+    except (TypeError, ValueError):
+        descuento_pago_pct = 0.0
+    descuento_pago_pct = min(max(descuento_pago_pct, 0.0), 100.0)
+
     if origen == "clicklocal":
         modalidad_configurada = validar_modalidad_gestion_base(
             configuracion.get("modalidad_pedidos"),
@@ -772,6 +804,45 @@ def crear_pedido(
         for producto in (productos_res.data or [])
         if producto.get("id")
     }
+
+    beneficios_por_producto = {}
+    if (
+        origen == "clicklocal"
+        and aplicar_condiciones_comerciales
+        and servicio_beneficios is not None
+    ):
+        instante_beneficios = datetime.now(timezone.utc)
+        modalidad_beneficio = {
+            "delivery": ModalidadBeneficio.DELIVERY,
+            "retiro": ModalidadBeneficio.RETIRO,
+        }.get(modalidad)
+        try:
+            vigentes = servicio_beneficios.consultar_vigentes(
+                ConsultaBeneficios(
+                    tuple(
+                        ObjetivoBeneficio(TipoObjetivo.GASTRONOMIA_PRODUCTO, producto_id)
+                        for producto_id in producto_ids
+                    ),
+                    instante_beneficios,
+                )
+            )
+        except Exception as error:
+            raise PedidoError("No pudimos validar las promociones.", 503) from error
+        for beneficio in vigentes:
+            if (
+                beneficio.comercio_id == str(comercio_id)
+                and beneficio.objetivo.tipo is TipoObjetivo.GASTRONOMIA_PRODUCTO
+                and beneficio.objetivo.id in productos_por_id
+                and modalidad_beneficio in beneficio.modalidades
+                and esta_dentro_de_condiciones(beneficio, instante_beneficios)
+            ):
+                beneficios_por_producto.setdefault(
+                    beneficio.objetivo.id, []
+                ).append(beneficio)
+        if any(len(items) > 1 for items in beneficios_por_producto.values()):
+            raise PedidoError(
+                "Hay más de una promoción vigente para el mismo producto.", 409
+            )
 
     opcion_ids = []
     for item in items:
@@ -823,6 +894,9 @@ def crear_pedido(
 
     detalle_final = []
     subtotal = 0.0
+    subtotal_descuento_pago = 0.0
+    descuento_beneficios = 0.0
+    conflicto_descuentos = False
     for item in items:
         producto_id = str(item.get("id") or "").strip()
         producto = productos_por_id.get(producto_id)
@@ -854,9 +928,10 @@ def crear_pedido(
             else producto.get("precio")
         )
         try:
-            precio_unitario = float(precio_base or 0)
+            precio_base_unitario = float(precio_base or 0)
         except (TypeError, ValueError):
-            precio_unitario = 0.0
+            precio_base_unitario = 0.0
+        precio_unitario = precio_base_unitario
 
         opciones_finales = []
         opciones_vistas = set()
@@ -904,8 +979,36 @@ def crear_pedido(
 
         nota = str(item.get("nota") or "").strip()[:180]
         subtotal_item = precio_unitario * cantidad
+        descuento_item_beneficio = 0.0
+        subtotal_item_final = subtotal_item
+        candidatas = beneficios_por_producto.get(producto_id, ())
+        beneficio = candidatas[0] if candidatas else None
+        if beneficio is not None and precio_promocional is None:
+            try:
+                forma_pago_beneficio = FormaPagoBeneficio(forma_pago)
+            except ValueError:
+                forma_pago_beneficio = None
+            if forma_pago_beneficio not in beneficio.formas_pago:
+                raise PedidoError(
+                    "La promoción no corresponde a la forma de pago seleccionada."
+                )
+            try:
+                desglose = desglosar_total_con_beneficio(
+                    Decimal(str(precio_base_unitario)),
+                    cantidad,
+                    beneficio,
+                )
+            except ValidacionBeneficioError as error:
+                raise PedidoError(str(error)) from error
+            descuento_item_beneficio = float(desglose.descuento)
+            subtotal_item_final = round(
+                subtotal_item - descuento_item_beneficio, 2
+            )
+            descuento_beneficios += descuento_item_beneficio
         subtotal += subtotal_item
-        detalle_final.append({
+        if descuento_item_beneficio <= 0:
+            subtotal_descuento_pago += subtotal_item
+        detalle_item = {
             "id": producto_id,
             "nombre": str(producto.get("nombre") or ""),
             "cantidad": cantidad,
@@ -913,7 +1016,15 @@ def crear_pedido(
             "subtotal": subtotal_item,
             "opciones": opciones_finales,
             "nota": nota,
-        })
+        }
+        if descuento_item_beneficio > 0:
+            detalle_item.update({
+                "subtotal_original": subtotal_item,
+                "descuento_beneficio": descuento_item_beneficio,
+                "subtotal_final": subtotal_item_final,
+                "beneficio_id": beneficio.id,
+            })
+        detalle_final.append(detalle_item)
 
     subtotal = round(subtotal, 2)
     try:
@@ -935,20 +1046,23 @@ def crear_pedido(
     delivery_distancia_m = None
     if aplicar_condiciones_comerciales and modalidad == "delivery":
         if configuracion.get("delivery_distancia_activo"):
-            if not isinstance(cotizacion_delivery, dict):
+            if not isinstance(cotizacion_delivery, dict) and solo_cotizar:
+                costo_envio = 0.0
+            elif not isinstance(cotizacion_delivery, dict):
                 raise PedidoError("Calculá el envío antes de confirmar el pedido.")
-            try:
+            elif isinstance(cotizacion_delivery, dict):
+              try:
                 delivery_distancia_m = int(
                     cotizacion_delivery["distancia_m"]
                 )
                 costo_envio = float(
                     cotizacion_delivery["costo_envio"]
                 )
-            except (KeyError, TypeError, ValueError) as exc:
+              except (KeyError, TypeError, ValueError) as exc:
                 raise PedidoError(
                     "La cotización no es válida. Calculá el envío nuevamente."
                 ) from exc
-            if (
+            if delivery_distancia_m is not None and (
                 delivery_distancia_m < 0
                 or not math.isfinite(costo_envio)
                 or costo_envio < 0
@@ -957,14 +1071,15 @@ def crear_pedido(
                     "La cotización no es válida. Calculá el envío nuevamente."
                 )
             costo_envio = round(costo_envio, 2)
-            try:
+            if delivery_distancia_m is not None:
+              try:
                 franja_actual = seleccionar_franja(
                     configuracion.get("delivery_franjas"),
                     delivery_distancia_m,
                 )
-            except (DeliveryError, ValueError) as exc:
+              except (DeliveryError, ValueError) as exc:
                 raise PedidoError("La configuración de delivery no es válida.") from exc
-            if (
+            if delivery_distancia_m is not None and (
                 franja_actual is None
                 or round(float(franja_actual["precio"]), 2) != costo_envio
             ):
@@ -991,8 +1106,29 @@ def crear_pedido(
     except (TypeError, ValueError):
         descuento_pct_aplicado = 0.0
     descuento_pct_aplicado = min(max(descuento_pct_aplicado, 0.0), 100.0)
-    descuento = round(subtotal * descuento_pct_aplicado / 100, 2)
+    descuento_pago = round(
+        subtotal_descuento_pago * descuento_pct_aplicado / 100, 2
+    )
+    descuento = round(descuento_pago + descuento_beneficios, 2)
     total = round(subtotal + costo_envio - descuento, 2)
+
+    aviso_descuentos = (
+        "La promoción de Beneficios no se combinó con el descuento de la forma de pago. "
+        "Se conservó el descuento de pago existente."
+        if conflicto_descuentos else ""
+    )
+    if solo_cotizar:
+        return {
+            "detalle": detalle_final,
+            "subtotal": subtotal,
+            "costo_envio": costo_envio,
+            "descuento_beneficios": round(descuento_beneficios, 2),
+            "descuento_pago": descuento_pago,
+            "descuento": descuento,
+            "total": total,
+            "conflicto_descuentos": conflicto_descuentos,
+            "aviso_descuentos": aviso_descuentos,
+        }
 
     paga_con_final = None
     if forma_pago == "efectivo" and aplicar_condiciones_comerciales:
@@ -1007,6 +1143,7 @@ def crear_pedido(
         comercio, nombre, apellido, telefono, modalidad, direccion,
         forma_pago, paga_con_final, observaciones, detalle_final, subtotal,
         costo_envio, descuento, descuento_pct_aplicado, total,
+        descuento_beneficios, descuento_pago,
     )
 
     datos_pedido = {
@@ -1076,6 +1213,10 @@ def crear_pedido(
         "subtotal": subtotal,
         "costo_envio": costo_envio,
         "descuento": descuento,
+        "descuento_beneficios": round(descuento_beneficios, 2),
+        "descuento_pago": descuento_pago,
+        "conflicto_descuentos": conflicto_descuentos,
+        "aviso_descuentos": aviso_descuentos,
         "total": total,
         "texto_pedido": texto_pedido,
         "whatsapp_comercio": comercio.get("whatsapp") or "",

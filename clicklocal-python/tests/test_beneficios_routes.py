@@ -4,7 +4,11 @@ from datetime import datetime, timezone
 
 from flask import Flask
 
-from beneficios.errors import BeneficioNoEncontradoError, CodigoInvalidoError
+from beneficios.errors import (
+    BeneficioActivoExistenteError,
+    BeneficioNoEncontradoError,
+    CodigoInvalidoError,
+)
 from beneficios.routes import crear_blueprint_administracion_beneficios
 from beneficios.types import ValidacionCodigo
 
@@ -23,6 +27,10 @@ def datos_validos():
         "cupo_maximo": None, "maximo_unidades_codigo": 1,
         "mostrar_codigos_restantes": False, "tema_etiqueta": "clara",
         "metodos": ["whatsapp"],
+        "modalidades": ["delivery", "retiro", "presencial"],
+        "formas_pago": ["efectivo", "transferencia"],
+        "hasta_agotar_stock": False,
+        "mostrar_cuenta_regresiva": False,
     }
 
 
@@ -39,11 +47,22 @@ class ServicioFalso:
     def crear_para_publicacion(self, beneficio):
         if not self.pertenece:
             raise BeneficioNoEncontradoError(beneficio.objetivo.id)
+        if any(item.activo and item.objetivo == beneficio.objetivo for item in self.beneficios):
+            raise BeneficioActivoExistenteError()
         self.recibido = beneficio
         self.beneficios.append(beneficio)
         return beneficio
 
     def crear_para_producto(self, beneficio):
+        if not self.pertenece:
+            raise BeneficioNoEncontradoError(beneficio.objetivo.id)
+        if any(item.activo and item.objetivo == beneficio.objetivo for item in self.beneficios):
+            raise BeneficioActivoExistenteError()
+        self.recibido = beneficio
+        self.beneficios.append(beneficio)
+        return beneficio
+
+    def crear_para_comercio(self, beneficio):
         if not self.pertenece:
             raise BeneficioNoEncontradoError(beneficio.objetivo.id)
         self.recibido = beneficio
@@ -53,9 +72,16 @@ class ServicioFalso:
     def listar_del_comercio(self, comercio_id):
         return tuple(self.beneficios)
 
+    def obtener_detalle(self, beneficio_id):
+        for beneficio in self.beneficios:
+            if beneficio.id == beneficio_id:
+                return beneficio
+        raise BeneficioNoEncontradoError(beneficio_id)
+
     def editar_del_comercio(self, beneficio_id, comercio_id, beneficio):
         if not self.pertenece:
             raise BeneficioNoEncontradoError(beneficio_id)
+        self.recibido = beneficio
         editado = replace(
             beneficio,
             serie_id=beneficio_id,
@@ -94,13 +120,34 @@ class ServicioFalso:
         return self._validacion(comercio_id, utilizado=True)
 
 
-def aplicacion(servicio, comercio="a1000000-0000-4000-8000-000000000001"):
+def aplicacion(
+    servicio,
+    comercio="a1000000-0000-4000-8000-000000000001",
+    *,
+    codigos_habilitados=True,
+):
     app = Flask(__name__)
     app.secret_key = "prueba"
     app.register_blueprint(crear_blueprint_administracion_beneficios(
-        lambda: servicio, lambda: comercio, lambda: "csrf-seguro"
+        lambda: servicio, lambda: comercio, lambda: "csrf-seguro",
+        codigos_habilitados=codigos_habilitados,
     ))
     return app
+
+
+def test_validacion_y_consumo_de_codigos_estan_desactivados_por_defecto():
+    servicio = ServicioFalso()
+    cliente = aplicacion(servicio, codigos_habilitados=False).test_client()
+
+    for ruta in (
+        "/panel/beneficios/codigos/validar",
+        "/panel/beneficios/codigos/consumir",
+    ):
+        respuesta = cliente.post(ruta, json={"codigo": "HISTORICO"})
+        assert respuesta.status_code == 410
+
+    assert servicio.validaciones == []
+    assert servicio.consumos == []
 
 
 def test_ruta_exige_sesion_y_csrf():
@@ -119,7 +166,24 @@ def test_ruta_guarda_solo_whatsapp_configurado():
     )
     assert respuesta.status_code == 201
     assert respuesta.get_json()["beneficio"]["etiqueta"] == "20% OFF"
+    assert respuesta.get_json()["mensaje"] == "Beneficio creado correctamente."
     assert [item.value for item in servicio.recibido.metodos] == ["whatsapp"]
+    assert {item.value for item in servicio.recibido.modalidades} == {
+        "delivery", "retiro", "presencial",
+    }
+
+
+def test_ruta_rechaza_segundo_beneficio_activo_con_conflicto():
+    servicio = ServicioFalso()
+    cliente = aplicacion(servicio).test_client()
+    ruta = f"/panel/publicaciones/{PUBLICACION}/beneficios"
+    cabeceras = {"X-CSRF-Token": "csrf-seguro"}
+    assert cliente.post(ruta, json=datos_validos(), headers=cabeceras).status_code == 201
+
+    respuesta = cliente.post(ruta, json=datos_validos(), headers=cabeceras)
+
+    assert respuesta.status_code == 409
+    assert "ya tiene un beneficio activo" in respuesta.get_json()["mensaje"]
 
 
 def test_ruta_gastronomica_asocia_el_beneficio_al_producto_correcto():
@@ -136,6 +200,66 @@ def test_ruta_gastronomica_asocia_el_beneficio_al_producto_correcto():
     assert datos["objetivo_tipo"] == "gastronomia_producto"
     assert datos["gastronomia_producto_id"] == PRODUCTO_GASTRONOMICO
     assert datos["publicacion_id"] is None
+    assert respuesta.get_json()["mensaje"] == "Beneficio creado correctamente."
+
+
+def test_oferta_gastronomica_externa_no_crea_producto_ni_habilita_carrito():
+    comercio = "a1000000-0000-4000-8000-000000000001"
+    servicio = ServicioFalso()
+    app = Flask(__name__)
+    app.register_blueprint(crear_blueprint_administracion_beneficios(
+        lambda: servicio, lambda: comercio, lambda: "csrf-seguro",
+        lambda comercio_id: comercio_id == comercio,
+    ))
+    datos = datos_validos()
+    datos.update({
+        "objetivo_tipo": "gastronomia_producto",
+        "objetivo_id": PRODUCTO_GASTRONOMICO,
+        "metodos": ["whatsapp", "carrito"],
+        "oferta_externa": True,
+        "oferta_imagen_url": "https://imagenes.example/oferta.jpg",
+        "oferta_nombre": "Menú ejecutivo",
+        "oferta_precio_original": "15000",
+    })
+    respuesta = app.test_client().post(
+        "/panel/gastronomia/beneficios-externos", json=datos,
+        headers={"X-CSRF-Token": "csrf-seguro"},
+    )
+    assert respuesta.status_code == 201
+    assert servicio.recibido.objetivo.tipo.value == "comercio"
+    assert servicio.recibido.objetivo.id == comercio
+    assert {item.value for item in servicio.recibido.metodos} == {"whatsapp"}
+    assert respuesta.get_json()["beneficio"]["gastronomia_producto_id"] is None
+    creado = respuesta.get_json()["beneficio"]
+    datos["valor_descuento"] = "25"
+    editada = app.test_client().put(
+        f"/panel/beneficios/{creado['id']}", json=datos,
+        headers={"X-CSRF-Token": "csrf-seguro"},
+    )
+    assert editada.status_code == 200
+    assert editada.get_json()["beneficio"]["oferta_externa"] is True
+    assert editada.get_json()["beneficio"]["metodos"] == ["whatsapp"]
+    desactivada = app.test_client().post(
+        f"/panel/beneficios/{editada.get_json()['beneficio']['id']}/desactivar",
+        headers={"X-CSRF-Token": "csrf-seguro"},
+    )
+    assert desactivada.status_code == 200
+    assert desactivada.get_json()["beneficio"]["activo"] is False
+
+
+def test_oferta_externa_requiere_modalidad_habilitada_y_metadatos():
+    comercio = "a1000000-0000-4000-8000-000000000001"
+    servicio = ServicioFalso()
+    app = Flask(__name__)
+    app.register_blueprint(crear_blueprint_administracion_beneficios(
+        lambda: servicio, lambda: comercio, lambda: "csrf-seguro",
+        lambda _comercio_id: False,
+    ))
+    respuesta = app.test_client().post(
+        "/panel/gastronomia/beneficios-externos", json=datos_validos(),
+        headers={"X-CSRF-Token": "csrf-seguro"},
+    )
+    assert respuesta.status_code == 404
 
 
 def test_detalle_promocion_es_opcional_y_admite_hasta_200_caracteres():
@@ -151,6 +275,8 @@ def test_detalle_promocion_es_opcional_y_admite_hasta_200_caracteres():
     assert respuesta.get_json()["beneficio"]["detalle_promocion"] == "Promo exclusiva en salón"
     assert servicio.recibido.detalle_promocion == "Promo exclusiva en salón"
 
+    servicio = ServicioFalso()
+    cliente = aplicacion(servicio).test_client()
     sin_detalle = datos_validos()
     sin_detalle["detalle_promocion"] = ""
     respuesta = cliente.post(
@@ -169,13 +295,14 @@ def test_detalle_promocion_es_opcional_y_admite_hasta_200_caracteres():
     assert respuesta.status_code == 400
 
 
-def test_ruta_rechaza_qr_carrito_y_publicacion_ajena():
+def test_ruta_conserva_metodos_historicos_y_rechaza_publicacion_ajena():
     datos = datos_validos(); datos["metodos"] = ["whatsapp", "qr"]
     respuesta = aplicacion(ServicioFalso()).test_client().post(
         f"/panel/publicaciones/{PUBLICACION}/beneficios", json=datos,
         headers={"X-CSRF-Token": "csrf-seguro"},
     )
-    assert respuesta.status_code == 400
+    assert respuesta.status_code == 201
+    assert set(respuesta.get_json()["beneficio"]["metodos"]) == {"whatsapp", "qr"}
     respuesta = aplicacion(ServicioFalso(pertenece=False)).test_client().post(
         f"/panel/publicaciones/{PUBLICACION}/beneficios", json=datos_validos(),
         headers={"X-CSRF-Token": "csrf-seguro"},
@@ -183,12 +310,39 @@ def test_ruta_rechaza_qr_carrito_y_publicacion_ajena():
     assert respuesta.status_code == 404
 
 
+def test_ruta_exige_modalidad_y_expone_opciones_comerciales():
+    datos = datos_validos()
+    datos["modalidades"] = []
+    respuesta = aplicacion(ServicioFalso()).test_client().post(
+        f"/panel/publicaciones/{PUBLICACION}/beneficios", json=datos,
+        headers={"X-CSRF-Token": "csrf-seguro"},
+    )
+    assert respuesta.status_code == 400
+    assert respuesta.get_json()["mensaje"] == "Revisá los datos del beneficio."
+
+    datos = datos_validos()
+    datos["modalidades"] = ["retiro"]
+    datos["hasta_agotar_stock"] = True
+    datos["mostrar_cuenta_regresiva"] = True
+    respuesta = aplicacion(ServicioFalso()).test_client().post(
+        f"/panel/publicaciones/{PUBLICACION}/beneficios", json=datos,
+        headers={"X-CSRF-Token": "csrf-seguro"},
+    )
+    guardado = respuesta.get_json()["beneficio"]
+    assert respuesta.status_code == 201
+    assert guardado["modalidades"] == ["retiro"]
+    assert guardado["hasta_agotar_stock"] is True
+    assert guardado["mostrar_cuenta_regresiva"] is True
+    assert guardado["zona_horaria"] == "America/Argentina/Cordoba"
+
+
 def test_blueprint_expone_solo_creacion_y_canje_administrativo():
     reglas = {regla.rule for regla in aplicacion(ServicioFalso()).url_map.iter_rules()}
     assert reglas == {
         "/static/<path:filename>",
         "/panel/publicaciones/<publicacion_id>/beneficios",
-        "/panel/gastronomia/productos/<producto_id>/beneficios",
+            "/panel/gastronomia/productos/<producto_id>/beneficios",
+            "/panel/gastronomia/beneficios-externos",
         "/panel/beneficios",
         "/panel/beneficios/<beneficio_id>",
         "/panel/beneficios/<beneficio_id>/desactivar",
@@ -225,6 +379,9 @@ def test_edita_como_nueva_revision_y_desactiva_explicita():
         "publicacion_id": PUBLICACION,
         "valor_descuento": "25",
         "detalle_promocion": "No acumulable con otras promociones",
+        "modalidades": ["delivery"],
+        "hasta_agotar_stock": True,
+        "mostrar_cuenta_regresiva": True,
     })
     editada = cliente.put(
         f"/panel/beneficios/{creada['id']}", json=cambios,
@@ -233,12 +390,20 @@ def test_edita_como_nueva_revision_y_desactiva_explicita():
     assert editada.status_code == 200
     assert editada.get_json()["beneficio"]["numero_edicion"] == 2
     assert editada.get_json()["beneficio"]["detalle_promocion"] == "No acumulable con otras promociones"
+    assert editada.get_json()["beneficio"]["modalidades"] == ["delivery"]
+    assert editada.get_json()["beneficio"]["hasta_agotar_stock"] is True
+    assert editada.get_json()["beneficio"]["mostrar_cuenta_regresiva"] is True
+    assert {item.value for item in servicio.recibido.modalidades} == {"delivery"}
+    assert servicio.recibido.hasta_agotar_stock is True
+    assert servicio.recibido.mostrar_cuenta_regresiva is True
+    assert editada.get_json()["mensaje"] == "Beneficio actualizado correctamente."
     desactivada = cliente.post(
         f"/panel/beneficios/{editada.get_json()['beneficio']['id']}/desactivar",
         headers={"X-CSRF-Token": "csrf-seguro"},
     )
     assert desactivada.status_code == 200
     assert desactivada.get_json()["beneficio"]["activo"] is False
+    assert desactivada.get_json()["mensaje"] == "Beneficio eliminado correctamente."
 
 
 def test_edicion_y_desactivacion_exigen_csrf_y_rechazan_otro_comercio():
@@ -323,15 +488,55 @@ def test_panel_separa_validacion_de_confirmacion_de_consumo():
     assert '"/panel/beneficios/codigos/consumir"' in javascript
 
 
-def test_panel_lista_edita_desactiva_y_bloquea_doble_envio():
+def test_panel_administra_beneficios_del_objetivo_desde_el_modal():
     panel = Path("templates/panel.html").read_text(encoding="utf-8")
     javascript = Path("static/beneficios/beneficios-20.js").read_text(encoding="utf-8")
-    assert "Mis ofertas de Beneficios" in panel
+    inicio_modal = panel.index('id="beneficios-20-modal"')
+    inicio_gestion = panel.index('id="beneficios-20-gestion"')
+    assert inicio_gestion > inicio_modal
+    assert "Beneficio actual:" in panel
+    assert 'id="beneficios-20-eliminar">Eliminar beneficio' in panel
+    assert 'id="beneficios-20-editar">Editar beneficio' in panel
     assert 'fetch("/panel/beneficios"' in javascript
     assert 'method: beneficioActual ? "PUT" : "POST"' in javascript
     assert '"/desactivar"' in javascript
-    assert "if (enviando) return;" in javascript
+    assert 'botonEditar.addEventListener("click"' in javascript
+    assert 'botonEliminar.addEventListener("click"' in javascript
+    assert "los códigos emitidos y su historial se conservarán" in javascript
+    assert "activas.length > 1" in javascript
+    assert "No se puede editar ni eliminar desde este modal" in javascript
+    assert 'beneficioActivo.etiqueta + " · Activo"' in javascript
+    assert "beneficioActivo && !modoEdicion" in javascript
+    assert "cargarOferta(beneficioActivo, false)" in javascript
+    assert "habilitarCampos(false)" in javascript
+    assert "prepararCreacion();" in javascript
+    assert "oferta.objetivo_id} · Edición" not in javascript
+    assert "setTimeout(cerrar, 700)" not in javascript
+    assert "if (enviando || gestionAmbigua || (beneficioActivo && !modoEdicion)) return;" in javascript
     assert "botonGuardar.disabled = true" in javascript
+
+
+def test_panel_envia_y_precarga_modalidades_y_opciones_comerciales():
+    panel = Path("templates/panel.html").read_text(encoding="utf-8")
+    javascript = Path("static/beneficios/beneficios-20.js").read_text(encoding="utf-8")
+
+    for modalidad in ("delivery", "retiro", "presencial"):
+        assert f'name="modalidad" value="{modalidad}"' in panel
+    for forma in ("efectivo", "transferencia", "debito", "credito"):
+        assert f'name="forma-pago-beneficio" value="{forma}"' in panel
+    assert 'id="beneficios-20-hasta-agotar-stock"' in panel
+    assert 'id="beneficios-20-cuenta-regresiva"' in panel
+
+    assert 'modal.querySelectorAll(\'input[name="modalidad"]:checked\')' in javascript
+    assert "modalidades," in javascript
+    assert "formas_pago: formasPago" in javascript
+    assert 'hasta_agotar_stock: $("#beneficios-20-hasta-agotar-stock").checked' in javascript
+    assert 'mostrar_cuenta_regresiva: $("#beneficios-20-cuenta-regresiva").checked' in javascript
+
+    assert "item.checked = modalidades.includes(item.value)" in javascript
+    assert "item.checked = formasPago.includes(item.value)" in javascript
+    assert 'Boolean(oferta.hasta_agotar_stock)' in javascript
+    assert 'Boolean(oferta.mostrar_cuenta_regresiva)' in javascript
 
 
 def test_todos_los_dias_y_todo_el_dia_ignoran_valores_ocultos():
@@ -384,18 +589,26 @@ def test_rechaza_dias_especificos_vacios_y_franja_incompleta():
 def test_detalle_publico_integra_ofertas_generales_y_especificas():
     app = Path("app.py").read_text(encoding="utf-8")
     detalle = Path("templates/detalle.html").read_text(encoding="utf-8")
+    modal = Path("templates/beneficios/_publico_modal.html").read_text(
+        encoding="utf-8"
+    )
 
     assert "TipoObjetivo.PUBLICACION" in app
     assert "TipoObjetivo.COMERCIO" in app
     assert "ofertas_por_id.setdefault" in app
     assert "ofertas_beneficios=ofertas_beneficios" in app
-    assert "{% for oferta in ofertas_beneficios %}" in detalle
-    assert "data-beneficios-selector" in detalle
-    assert "oferta.beneficio.detalle_promocion" in detalle
+    assert "{% include 'beneficios/_publico_modal.html' %}" in detalle
+    assert "{% for oferta in ofertas_beneficios %}" in modal
+    assert "data-beneficios-selector" in modal
+    assert "oferta.beneficio.detalle_promocion" in modal
 
 
 def test_detalle_sin_ofertas_no_agrega_bloque_visual():
     detalle = Path("templates/detalle.html").read_text(encoding="utf-8")
+    modal = Path("templates/beneficios/_publico_modal.html").read_text(
+        encoding="utf-8"
+    )
 
-    assert "{% if ofertas_beneficios %}" in detalle
-    assert "beneficios-20-publico" in detalle
+    assert "{% include 'beneficios/_publico_modal.html' %}" in detalle
+    assert "{% if ofertas_beneficios %}" in modal
+    assert "beneficios-20-publico" in modal

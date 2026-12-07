@@ -4222,6 +4222,12 @@ async function cotizarDelivery(boton){
 
 function obtenerDescuentoPagoPedido(bloque){
 
+  if(cotizacionBeneficiosPedido && Number.isFinite(
+    Number(cotizacionBeneficiosPedido.descuento_pago)
+  )){
+    return Number(cotizacionBeneficiosPedido.descuento_pago);
+  }
+
   if(!bloque){
     return 0;
   }
@@ -4263,6 +4269,13 @@ function obtenerDescuentoPagoPedido(bloque){
 
 
 function obtenerTotalFinalPedido(bloque){
+
+  if(cotizacionBeneficiosPedido && Number.isFinite(
+    Number(cotizacionBeneficiosPedido.total)
+  )){
+    return Number(cotizacionBeneficiosPedido.total) +
+      (obtenerCostoEnvioPedido(bloque) - Number(cotizacionBeneficiosPedido.costo_envio || 0));
+  }
 
   return (
     obtenerTotalPedido() +

@@ -36,6 +36,25 @@
   transform-origin: top right;
 }
 
+.beneficios-20-etiqueta--multiple {
+  --beneficios-20-etiqueta-fondo: #0d6171;
+  --beneficios-20-etiqueta-borde: #b9edf0;
+}
+
+.panel-publicacion-item > div > .beneficios-20-etiqueta {
+  position: static;
+  display: inline-flex;
+  max-width: 100%;
+  margin: 0.35rem 0 0.2rem;
+  transform: none;
+  vertical-align: top;
+  white-space: normal;
+}
+
+.panel-publicacion-item > div > .beneficios-20-etiqueta .beneficios-20-etiqueta__oferta {
+  overflow-wrap: anywhere;
+}
+
 .beneficios-20-etiqueta__icono {
   flex: 0 0 auto;
   font-size: 1.3rem;
@@ -830,6 +849,7 @@ body.beneficios-20-publico-modal-abierto { overflow: hidden; }
 .beneficios-carrusel__precios { display:flex; align-items:center; gap:7px; margin-top:5px; }
 .beneficios-carrusel__precios del { color:#786e64; font-size:.72rem; }
 .beneficios-carrusel__precios b { padding:3px 7px; border-radius:7px; background:#f4cc69; color:#173f35; font-size:.92rem; }
+.beneficios-carrusel__ahorro { color:#34725b; font-size:.78rem; font-weight:800; }
 .beneficios-carrusel__cuenta,.beneficios-carrusel__stock { margin-top:4px; overflow:hidden; color:#526158; font-size:.65rem; font-weight:800; line-height:1.1; text-overflow:ellipsis; white-space:nowrap; }
 .beneficios-carrusel__ver { display:block; width:100%; margin-top:auto; padding:6px 11px; flex:0 0 auto; max-width:100%; min-width:0; box-sizing:border-box; align-self:stretch; border-radius:8px; background:#214f42; color:#fff8e8; font-size:.72rem; font-weight:950; line-height:1.1; text-align:center; white-space:normal; overflow-wrap:anywhere; }
 .beneficios-carrusel__tarjeta:focus-visible { outline:3px solid #d3a63f; outline-offset:3px; }

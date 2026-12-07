@@ -30,15 +30,24 @@
   }
 
   const selector = document.querySelector("[data-beneficios-selector]");
+  const comercioVisible = modal && modal.querySelector("[data-beneficios-comercio]");
+  const productoVisible = modal && modal.querySelector("[data-beneficios-producto]");
+  function actualizarIdentidad(tarjeta) {
+    if (!tarjeta) return;
+    if (comercioVisible) comercioVisible.textContent = tarjeta.dataset.beneficioComercio || "ClickLocal";
+    if (productoVisible) productoVisible.textContent = tarjeta.dataset.beneficioProducto || "";
+  }
   if (selector && modal) {
     selector.addEventListener("change", function () {
       modal.querySelectorAll("[data-beneficio-indice]").forEach(function (tarjeta) {
         tarjeta.hidden = tarjeta.dataset.beneficioIndice !== selector.value;
       });
+      actualizarIdentidad(modal.querySelector('[data-beneficio-indice="' + selector.value + '"]'));
     });
   }
 
   document.querySelectorAll("[data-beneficio]").forEach(function (tarjeta) {
+    if (!tarjeta.hidden && !comercioVisible?.textContent) actualizarIdentidad(tarjeta);
     const estado = tarjeta.querySelector(".beneficios-20-publico__estado");
     const acciones = tarjeta.querySelectorAll("[data-beneficios-accion]");
     const presentar = tarjeta.querySelector("[data-beneficios-presentar]");

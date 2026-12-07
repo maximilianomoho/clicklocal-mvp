@@ -1,9 +1,19 @@
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 
 import app as app_module
 import pytest
 
 from pedidos_comercio import routes
+from beneficios.types import (
+    Beneficio,
+    FormaPagoBeneficio,
+    ModalidadBeneficio,
+    ObjetivoBeneficio,
+    TipoDescuento,
+    TipoObjetivo,
+)
 
 
 COMERCIO_ID = "11111111-1111-4111-8111-111111111111"
@@ -170,12 +180,52 @@ def publicacion(**cambios):
     return datos
 
 
-def confirmar(monkeypatch, publicaciones, payload=None, modulo=True, configuracion=None, db=None):
+class ServicioBeneficiosFalso:
+    def __init__(self, beneficios=()):
+        self.beneficios = tuple(beneficios)
+        self.consultas = []
+
+    def consultar_vigentes(self, consulta):
+        self.consultas.append(consulta)
+        objetivos = set(consulta.objetivos)
+        return tuple(
+            beneficio for beneficio in self.beneficios
+            if beneficio.objetivo in objetivos
+        )
+
+
+def promocion_publicacion(**cambios):
+    ahora = datetime.now(timezone.utc)
+    datos = {
+        "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "comercio_id": COMERCIO_ID,
+        "titulo": "20% OFF",
+        "objetivo": ObjetivoBeneficio(TipoObjetivo.PUBLICACION, PUBLICACION_ID),
+        "tipo_descuento": TipoDescuento.PORCENTAJE,
+        "valor_descuento": Decimal("20"),
+        "vigente_desde": ahora - timedelta(days=1),
+        "vigente_hasta": ahora + timedelta(days=1),
+        "maximo_unidades_codigo": 99,
+        "modalidades": frozenset({ModalidadBeneficio.RETIRO}),
+    }
+    datos.update(cambios)
+    return Beneficio(**datos)
+
+
+def confirmar(
+    monkeypatch, publicaciones, payload=None, modulo=True, configuracion=None,
+    db=None, servicio_beneficios=None,
+):
     db = db or SupabaseFalso(publicaciones)
     if configuracion:
         db.configuracion.update(configuracion)
     monkeypatch.setattr(app_module, "supabase_admin", db)
     monkeypatch.setattr(app_module, "modulo_activo", lambda *_args: modulo)
+    monkeypatch.setitem(
+        app_module.app.extensions,
+        "servicio_beneficios",
+        servicio_beneficios or ServicioBeneficiosFalso(),
+    )
     cuerpo = dict(payload or {
         "nombre": "Ana",
         "apellido": "Pérez",
@@ -210,6 +260,103 @@ def test_backend_ignora_precio_cliente_y_calcula_desde_publicacion(monkeypatch):
     assert db.rpc_parametros["p_items"][0]["precio_unitario_snapshot"] == 3500.0
     assert db.rpc_parametros["p_pedido"]["idempotency_key"] == IDEMPOTENCY_KEY
     assert len(db.rpc_parametros["p_pedido"]["idempotency_fingerprint"]) == 64
+
+
+def test_confirmacion_aplica_el_mismo_desglose_de_beneficios_en_servidor(monkeypatch):
+    servicio = ServicioBeneficiosFalso([promocion_publicacion()])
+    respuesta, db = confirmar(
+        monkeypatch,
+        [publicacion()],
+        servicio_beneficios=servicio,
+    )
+    datos = respuesta.get_json()
+
+    assert respuesta.status_code == 200
+    assert datos["subtotal_original"] == 7000.0
+    assert datos["descuento"] == 1400.0
+    assert datos["subtotal"] == datos["total"] == 5600.0
+    assert db.rpc_parametros["p_pedido"]["subtotal"] == 5600.0
+    assert db.rpc_parametros["p_items"][0]["subtotal"] == 5600.0
+    assert "beneficio_id" not in db.rpc_parametros["p_items"][0]
+    assert "Beneficios ClickLocal: -$ 1.400" in db.actualizaciones[-1][1]["texto_pedido"]
+
+
+def test_cotizacion_recalcula_cantidad_modalidad_y_vigencia(monkeypatch):
+    ahora = datetime.now(timezone.utc)
+    promocion = promocion_publicacion()
+    servicio = ServicioBeneficiosFalso([promocion])
+    db = SupabaseFalso([publicacion()])
+    db.configuracion["acepta_delivery"] = True
+    monkeypatch.setattr(routes, "supabase_admin", db)
+    monkeypatch.setattr(routes, "modulo_activo", lambda *_args: True)
+    monkeypatch.setitem(app_module.app.extensions, "servicio_beneficios", servicio)
+    cliente = app_module.app.test_client()
+
+    retiro = cliente.post(
+        f"/comercio/{COMERCIO_ID}/carrito/cotizar",
+        json={"entrega": "retiro", "items": [{"id": PUBLICACION_ID, "cantidad": 2}]},
+    )
+    delivery = cliente.post(
+        f"/comercio/{COMERCIO_ID}/carrito/cotizar",
+        json={"entrega": "delivery", "items": [{"id": PUBLICACION_ID, "cantidad": 1}]},
+    )
+
+    assert retiro.status_code == 200
+    assert retiro.get_json()["subtotal_original"] == 7000.0
+    assert retiro.get_json()["descuento"] == 1400.0
+    assert retiro.get_json()["subtotal"] == 5600.0
+    assert delivery.status_code == 200
+    assert delivery.get_json()["descuento"] == 0.0
+    assert delivery.get_json()["subtotal"] == 3500.0
+
+    servicio.beneficios = (promocion_publicacion(
+        vigente_desde=ahora - timedelta(days=2),
+        vigente_hasta=ahora - timedelta(days=1),
+    ),)
+    vencida = cliente.post(
+        f"/comercio/{COMERCIO_ID}/carrito/cotizar",
+        json={"entrega": "retiro", "items": [{"id": PUBLICACION_ID, "cantidad": 1}]},
+    )
+    assert vencida.status_code == 200
+    assert vencida.get_json()["descuento"] == 0.0
+    assert vencida.get_json()["subtotal"] == 3500.0
+
+
+def test_promocion_incompatible_con_modalidad_no_se_aplica(monkeypatch):
+    promocion_delivery = promocion_publicacion(
+        modalidades=frozenset({ModalidadBeneficio.DELIVERY})
+    )
+    respuesta, db = confirmar(
+        monkeypatch,
+        [publicacion()],
+        servicio_beneficios=ServicioBeneficiosFalso([promocion_delivery]),
+    )
+
+    assert respuesta.status_code == 200
+    assert respuesta.get_json()["descuento"] == 0.0
+    assert db.rpc_parametros["p_pedido"]["total"] == 7000.0
+
+
+def test_promocion_incompatible_con_forma_de_pago_se_rechaza(monkeypatch):
+    promocion_efectivo = promocion_publicacion(
+        formas_pago=frozenset({FormaPagoBeneficio.EFECTIVO})
+    )
+    respuesta, db = confirmar(
+        monkeypatch,
+        [publicacion()],
+        payload={
+            "nombre": "Ana",
+            "whatsapp": "3436123456",
+            "entrega": "retiro",
+            "pago": "transferencia",
+            "items": [{"id": PUBLICACION_ID, "cantidad": 1}],
+        },
+        servicio_beneficios=ServicioBeneficiosFalso([promocion_efectivo]),
+    )
+
+    assert respuesta.status_code == 400
+    assert "forma de pago seleccionada" in respuesta.get_json()["error"]
+    assert db.rpc_parametros is None
 
 
 def test_nombre_y_apellido_se_normalizan_y_concatenan(monkeypatch):

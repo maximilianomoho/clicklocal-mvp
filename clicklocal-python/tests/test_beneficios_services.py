@@ -5,6 +5,7 @@ from decimal import Decimal
 import pytest
 
 from beneficios.errors import (
+    BeneficioActivoExistenteError,
     BeneficioNoEncontradoError,
     BeneficioNoVigenteError,
     CodigoInvalidoError,
@@ -81,6 +82,14 @@ class RepositorioFalso:
     def crear_beneficio(self, beneficio):
         self.beneficios = (*self.beneficios, beneficio)
         return beneficio
+
+    def crear_beneficio_unico(self, beneficio):
+        if any(
+            item.activo and item.objetivo == beneficio.objetivo
+            for item in self.beneficios
+        ):
+            raise BeneficioActivoExistenteError()
+        return self.crear_beneficio(beneficio)
 
     def listar_por_comercio(self, comercio_id):
         return tuple(
@@ -194,6 +203,16 @@ def test_creacion_rechaza_publicacion_de_otro_comercio():
     with pytest.raises(BeneficioNoEncontradoError):
         ServicioBeneficios(repo).crear_para_publicacion(ajeno)
     assert repo.beneficios == ()
+
+
+def test_creacion_rechaza_segundo_activo_del_mismo_objetivo():
+    repo = RepositorioFalso((beneficio_base(),))
+    segundo = replace(beneficio_base(), id="beneficio-2")
+
+    with pytest.raises(BeneficioActivoExistenteError):
+        ServicioBeneficios(repo).crear_para_publicacion(segundo)
+
+    assert repo.beneficios == (beneficio_base(),)
 
 
 @pytest.mark.parametrize(

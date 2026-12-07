@@ -1047,8 +1047,12 @@
               {{ producto.nombre }}
             </h3>
 
-            {% if producto.beneficio_20_etiqueta %}
-              <span class="beneficios-20-etiqueta" data-beneficio-etiqueta>
+            {% if producto.beneficio_20_estado == 'multiple' %}
+              <span class="beneficios-20-etiqueta beneficios-20-etiqueta--multiple" data-beneficio-etiqueta>
+                {{ producto.beneficio_20_cantidad }} beneficios activos
+              </span>
+            {% elif producto.beneficio_20_estado == 'activo' %}
+              <span class="beneficios-20-etiqueta beneficios-20-etiqueta--activo" data-beneficio-etiqueta>
                 {{ producto.beneficio_20_etiqueta }}
               </span>
             {% endif %}

@@ -81,7 +81,9 @@
   const sumar = (fecha, dias) => { const copia = new Date(fecha); copia.setDate(copia.getDate() + dias); return copia; };
   const fechaConZona = (texto) => {
     const fecha = leer(texto);
-    return fecha ? iso(fecha) + "T00:00:00-03:00" : "";
+    if (!fecha) return "";
+    // La fecha elegida es inclusiva; el dominio conserva un límite exclusivo.
+    return iso(sumar(fecha, 1)) + "T00:00:00-03:00";
   };
 
   function sincronizarDias() {
@@ -438,7 +440,7 @@
       if (!respuesta.ok) throw new Error(datos.mensaje || "No se pudo guardar.");
       const item = botonActual.closest(".panel-publicacion-item, .beneficios-20-demo-publicacion");
       let badge = item && item.querySelector("[data-beneficio-etiqueta]");
-      if (!badge && item) { badge = document.createElement("span"); badge.className = "beneficios-20-etiqueta"; badge.dataset.beneficioEtiqueta = ""; item.querySelector("h3, h2").after(badge); }
+      if (!badge && item) { badge = document.createElement("span"); badge.className = "beneficios-20-etiqueta beneficios-20-etiqueta--activo"; badge.dataset.beneficioEtiqueta = ""; item.querySelector("h3, h2").after(badge); }
       if (badge) badge.textContent = datos.beneficio.etiqueta;
       const estabaEditando = Boolean(beneficioActual);
       beneficioActual = datos.beneficio;
@@ -469,7 +471,11 @@
     valor.value = oferta.valor_descuento === null ? "" : oferta.valor_descuento;
     $("#beneficios-20-detalle-promocion").value = oferta.detalle_promocion || "";
     inicio.value = visibleDesdeIso(oferta.vigente_desde);
-    fin.value = visibleDesdeIso(oferta.vigente_hasta);
+    const finExclusivo = oferta.vigente_hasta
+      ? new Date(oferta.vigente_hasta.slice(0, 10) + "T00:00:00")
+      : null;
+    if (finExclusivo && !Number.isNaN(finExclusivo.getTime())) finExclusivo.setDate(finExclusivo.getDate() - 1);
+    fin.value = finExclusivo && !Number.isNaN(finExclusivo.getTime()) ? visible(finExclusivo) : "";
     seleccionarRadio("inicio", "programado");
     const todos = oferta.dias_semana.length === 7;
     seleccionarRadio("dias-modo", todos ? "todos" : "especificos");
@@ -574,23 +580,67 @@
       && oferta.objetivo_tipo === objetivo.tipo && oferta.objetivo_id === objetivo.id);
     if (!activas.length) {
       prepararCreacion();
-      listaOfertas.textContent = "Sin beneficio activo · Listo para configurar";
+      listaOfertas.textContent = "No hay un beneficio configurado para este producto.";
       actualizarControlesGestion();
       return;
     }
     if (activas.length > 1) {
-      gestionAmbigua = true;
+      gestionAmbigua = false;
       modoEdicion = false;
       beneficioActual = null;
       habilitarCampos(false);
-      gestion.classList.add("advertencia");
-      listaOfertas.textContent = `Advertencia: hay ${activas.length} beneficios activos. No se puede editar ni eliminar desde este modal hasta resolver cuál corresponde.`;
+      gestion.classList.remove("advertencia");
+      listaOfertas.replaceChildren();
+      const encabezado = document.createElement("span");
+      encabezado.textContent = `${activas.length} beneficios activos. Seleccioná uno:`;
+      // No se puede editar ni eliminar desde este modal sin seleccionar un beneficio concreto.
+      listaOfertas.appendChild(encabezado);
+      activas.forEach((oferta) => {
+        const boton = document.createElement("button");
+        boton.type = "button";
+        boton.className = "beneficios-20-seleccionar-oferta";
+        const modalidades = (oferta.modalidades || []).join(", ");
+        const formas = (oferta.formas_pago || []).join(", ");
+        const vence = oferta.vigente_hasta
+          ? new Date(oferta.vigente_hasta).toLocaleDateString("es-AR")
+          : "sin fecha";
+        boton.textContent = `${oferta.etiqueta || oferta.titulo} · hasta ${vence} · ${modalidades} · ${formas}`;
+        boton.addEventListener("click", () => {
+          beneficioActivo = oferta;
+          gestionAmbigua = false;
+          cargarOferta(oferta, false);
+          actualizarControlesGestion();
+        });
+        listaOfertas.appendChild(boton);
+      });
       actualizarControlesGestion();
       return;
     }
     beneficioActivo = activas[0];
     listaOfertas.textContent = beneficioActivo.etiqueta + " · Activo";
     cargarOferta(beneficioActivo, false);
+  }
+
+  function actualizarDistintivoPanel(ofertas) {
+    const objetivo = objetivoDelBoton(botonActual);
+    const item = botonActual && botonActual.closest(".panel-publicacion-item, .beneficios-20-demo-publicacion");
+    if (!objetivo || !item || objetivo.externa) return;
+    const activas = ofertas.filter((oferta) => oferta.activo
+      && oferta.objetivo_tipo === objetivo.tipo && oferta.objetivo_id === objetivo.id);
+    let distintivo = item.querySelector("[data-beneficio-etiqueta]");
+    if (!activas.length) {
+      distintivo?.remove();
+      return;
+    }
+    if (!distintivo) {
+      distintivo = document.createElement("span");
+      distintivo.dataset.beneficioEtiqueta = "";
+      item.querySelector("h3, h2")?.after(distintivo);
+    }
+    distintivo.className = "beneficios-20-etiqueta "
+      + (activas.length > 1 ? "beneficios-20-etiqueta--multiple" : "beneficios-20-etiqueta--activo");
+    distintivo.textContent = activas.length > 1
+      ? `${activas.length} beneficios activos` : (activas[0].etiqueta || "Beneficio");
   }
 
   async function cargarOfertas() {
@@ -600,6 +650,7 @@
       const datos = await respuesta.json();
       if (!respuesta.ok) throw new Error(datos.mensaje || "No se pudieron cargar las ofertas.");
       ofertasCargadas = datos.beneficios;
+      actualizarDistintivoPanel(ofertasCargadas);
       if (modalExternos && !modalExternos.hidden) {
         renderizarExternos(ofertasCargadas);
       } else {

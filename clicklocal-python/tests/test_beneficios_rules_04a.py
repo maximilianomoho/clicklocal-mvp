@@ -1,4 +1,4 @@
-from dataclasses import replace
+from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -15,6 +15,7 @@ from beneficios.rules import (
     calcular_vencimiento_codigo,
     cambio_requiere_nueva_edicion,
     estado_codigo,
+    desglosar_total_con_beneficio,
     esta_dentro_de_condiciones,
     puede_emitir_codigo,
     puede_utilizar_codigo,
@@ -25,7 +26,9 @@ from beneficios.types import (
     Beneficio,
     CodigoBeneficio,
     EstadoCodigo,
+    FormaPagoBeneficio,
     MetodoUtilizacion,
+    ModalidadBeneficio,
     ModoInicioVigencia,
     ObjetivoBeneficio,
     TemaEtiqueta,
@@ -88,6 +91,59 @@ def test_monto_fijo_no_produce_total_negativo_y_redondea_centavos():
     assert calcular_total_con_beneficio(Decimal("10.005"), 2, promo) == Decimal("0.00")
     porcentaje = beneficio(TipoDescuento.PORCENTAJE, Decimal("33.333"))
     assert calcular_total_con_beneficio(Decimal("10"), 1, porcentaje) == Decimal("6.67")
+
+
+@pytest.mark.parametrize(
+    ("tipo", "valor", "cantidad", "maximo", "elegibles", "final"),
+    [
+        (TipoDescuento.PORCENTAJE, Decimal("20"), 3, 20, 3, Decimal("240.00")),
+        (TipoDescuento.MONTO_FIJO, Decimal("15"), 3, 2, 2, Decimal("270.00")),
+        (TipoDescuento.PRECIO_ESPECIAL, Decimal("70"), 3, 20, 3, Decimal("210.00")),
+        (TipoDescuento.DOS_POR_UNO, None, 3, 20, 3, Decimal("200.00")),
+        (TipoDescuento.TRES_POR_DOS, None, 4, 3, 3, Decimal("300.00")),
+        (TipoDescuento.SEGUNDA_UNIDAD_50, None, 3, 2, 2, Decimal("250.00")),
+    ],
+)
+def test_desglosa_los_seis_tipos_y_limites(
+    tipo, valor, cantidad, maximo, elegibles, final
+):
+    desglose = desglosar_total_con_beneficio(
+        Decimal("100"),
+        cantidad,
+        beneficio(tipo, valor, maximo_unidades_codigo=maximo),
+    )
+    assert desglose.precio_unitario_original == Decimal("100")
+    assert desglose.cantidad == cantidad
+    assert desglose.unidades_elegibles == elegibles
+    assert desglose.importe_original == Decimal("100") * cantidad
+    assert desglose.importe_final == final
+    assert desglose.importe_original - desglose.descuento == desglose.importe_final
+    assert desglose.descuento >= 0
+
+
+def test_desglose_cantidades_incompletas_y_redondeo_monetario():
+    desglose = desglosar_total_con_beneficio(
+        Decimal("99.99"),
+        3,
+        beneficio(TipoDescuento.SEGUNDA_UNIDAD_50, None),
+    )
+    assert desglose.importe_original == Decimal("299.97")
+    assert desglose.descuento == Decimal("49.99")
+    assert desglose.importe_final == Decimal("249.98")
+    assert desglose.importe_original - desglose.descuento == desglose.importe_final
+
+
+def test_desglose_admite_precio_cero_y_es_inmutable():
+    desglose = desglosar_total_con_beneficio(
+        Decimal("0"),
+        2,
+        beneficio(TipoDescuento.DOS_POR_UNO, None),
+    )
+    assert desglose.importe_original == Decimal("0.00")
+    assert desglose.descuento == Decimal("0.00")
+    assert desglose.importe_final == Decimal("0.00")
+    with pytest.raises(FrozenInstanceError):
+        desglose.descuento = Decimal("1.00")
 
 
 @pytest.mark.parametrize("valor", [Decimal("NaN"), Decimal("Infinity"), Decimal("-1")])
@@ -247,6 +303,24 @@ def test_metodos_tema_y_al_menos_un_metodo():
         INICIO + timedelta(hours=2),
         MetodoUtilizacion.WHATSAPP,
     ) is False
+
+
+def test_modalidades_y_opciones_comerciales_se_validan_sin_tocar_metodos():
+    retiro = frozenset({ModalidadBeneficio.RETIRO})
+    validar_beneficio(beneficio(
+        modalidades=retiro,
+        hasta_agotar_stock=True,
+        mostrar_cuenta_regresiva=True,
+    ))
+    with pytest.raises(ValidacionBeneficioError, match="al menos una modalidad"):
+        validar_beneficio(beneficio(modalidades=frozenset()))
+    with pytest.raises(ValidacionBeneficioError, match="debe ser booleano"):
+        validar_beneficio(beneficio(hasta_agotar_stock=1))
+    with pytest.raises(ValidacionBeneficioError, match="forma de pago"):
+        validar_beneficio(beneficio(formas_pago=frozenset()))
+    validar_beneficio(beneficio(
+        formas_pago=frozenset({FormaPagoBeneficio.DEBITO})
+    ))
 
 
 def test_reactivar_finalizada_exige_nueva_edicion():

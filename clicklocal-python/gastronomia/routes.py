@@ -68,7 +68,7 @@ def _oferta_beneficio_gastronomia(beneficio):
         )
     else:
         condiciones.append("Durante todo el día")
-    fin = beneficio.vigente_hasta.astimezone(ZoneInfo(beneficio.zona_horaria))
+    fin = beneficio.vigente_hasta.astimezone(ZoneInfo(beneficio.zona_horaria)) - timedelta(days=1)
     condiciones.append(f"Hasta el {fin.strftime('%d/%m/%Y')}")
     if beneficio.cupo_maximo is not None:
         condiciones.append("Cupo limitado")
@@ -97,7 +97,7 @@ def _ofertas_productos_gastronomicos(productos, nombres_comercios):
         for producto in productos
         if (
             producto.get("id")
-            and producto.get("imagen_url")
+            and producto.get("activo")
             and producto.get("disponible")
         )
     }
@@ -125,16 +125,22 @@ def _ofertas_productos_gastronomicos(productos, nombres_comercios):
             oferta["titulo_visible"] = (
                 f"{oferta['etiqueta']} en {nombre_producto}"
             )
+        precio_original = Decimal(str(producto.get("precio")))
+        precio_final = calcular_precio_con_beneficio(
+            precio_original, beneficio
+        )
         oferta.update({
             "indice_galeria": len(ofertas),
             "producto": producto,
             "comercio_nombre": nombres_comercios.get(comercio_id, ""),
             "imagen_url": producto.get("imagen_url"),
             "producto_nombre": nombre_producto,
-            "precio_original_mostrar": _formatear_precio(producto.get("precio")),
-            "precio_final_mostrar": _formatear_precio(
-                calcular_precio_con_beneficio(
-                    Decimal(str(producto.get("precio"))), beneficio
+            "precio_original_mostrar": _formatear_precio(precio_original),
+            "precio_final_mostrar": _formatear_precio(precio_final),
+            "ahorro_mostrar": _formatear_precio(
+                max(
+                    precio_original - precio_final,
+                    Decimal("0.00"),
                 )
             ),
             "destino_comercio_url": url_for(
@@ -210,6 +216,14 @@ def _ofertas_comercios_gastronomicos(comercios, indice_inicial=0):
             "precio_original_mostrar": _formatear_precio(precio_original),
             "precio_final_mostrar": _formatear_precio(
                 calcular_precio_con_beneficio(precio_original, beneficio)
+            ),
+            "ahorro_mostrar": _formatear_precio(
+                max(
+                    precio_original - calcular_precio_con_beneficio(
+                        precio_original, beneficio
+                    ),
+                    Decimal("0.00"),
+                )
             ),
             "destino_comercio_url": url_for(
                 "redirigir_tienda_externa", comercio_id=beneficio.comercio_id,
@@ -803,10 +817,16 @@ def inicio():
         ofertas_beneficios_galeria = (
             ofertas_beneficios_productos + ofertas_beneficios_comercios
         )
-        por_comercio = {
-            str(oferta["beneficio"].objetivo.id): oferta
-            for oferta in ofertas_beneficios_comercios
-        }
+        por_comercio = {}
+        for oferta in ofertas_beneficios_productos:
+            producto = oferta.get("producto") or {}
+            comercio_id = str(producto.get("comercio_id") or "")
+            if comercio_id:
+                por_comercio.setdefault(comercio_id, oferta)
+        for oferta in ofertas_beneficios_comercios:
+            por_comercio.setdefault(
+                str(oferta["beneficio"].objetivo.id), oferta
+            )
 
         conflictos = set()
         conflictos.update(_marcar_beneficios_productos(
@@ -3837,14 +3857,19 @@ def panel_gastronomia(panel_seccion="productos"):
     try:
         servicio_beneficios = current_app.extensions.get("servicio_beneficios")
         if servicio_beneficios is not None:
-            beneficios_por_producto = {
-                str(beneficio.objetivo.id): beneficio
-                for beneficio in servicio_beneficios.listar_del_comercio(
-                    str(comercio_id)
-                )
-                if beneficio.activo
-                and beneficio.objetivo.tipo is TipoObjetivo.GASTRONOMIA_PRODUCTO
-            }
+            objetivos = tuple(
+                ObjetivoBeneficio(TipoObjetivo.GASTRONOMIA_PRODUCTO, str(producto.get("id")))
+                for producto in productos if producto.get("id")
+            )
+            vigentes = servicio_beneficios.consultar_vigentes(
+                ConsultaBeneficios(objetivos, datetime.now(timezone.utc))
+            ) if objetivos else ()
+            for beneficio in vigentes:
+                if beneficio.comercio_id != str(comercio_id):
+                    continue
+                beneficios_por_producto.setdefault(
+                    str(beneficio.objetivo.id), []
+                ).append(beneficio)
     except Exception as error_beneficios_panel:
         current_app.logger.warning(
             "Beneficios no disponibles en panel gastronómico: %s",
@@ -3858,7 +3883,14 @@ def panel_gastronomia(panel_seccion="productos"):
     )
 
     for producto in productos:
-        beneficio_producto = beneficios_por_producto.get(str(producto.get("id")))
+        beneficios_producto = beneficios_por_producto.get(str(producto.get("id")), [])
+        beneficio_producto = beneficios_producto[0] if len(beneficios_producto) == 1 else None
+        producto["beneficio_20_cantidad"] = len(beneficios_producto)
+        producto["beneficio_20_estado"] = (
+            "multiple" if len(beneficios_producto) > 1
+            else "activo" if beneficios_producto
+            else "sin_beneficio"
+        )
         producto["beneficio_20_etiqueta"] = (
             texto_etiqueta_beneficio(beneficio_producto)
             if beneficio_producto is not None

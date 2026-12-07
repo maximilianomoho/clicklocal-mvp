@@ -1368,8 +1368,12 @@
                   <div>
                     <h3>{{ pub.nombre }}</h3>
 
-                    {% if pub.beneficio_20_etiqueta %}
-                      <span class="beneficios-20-etiqueta" data-beneficio-etiqueta>
+                    {% if pub.beneficio_20_estado == 'multiple' %}
+                      <span class="beneficios-20-etiqueta beneficios-20-etiqueta--multiple" data-beneficio-etiqueta>
+                        {{ pub.beneficio_20_cantidad }} beneficios activos
+                      </span>
+                    {% elif pub.beneficio_20_estado == 'activo' %}
+                      <span class="beneficios-20-etiqueta beneficios-20-etiqueta--activo" data-beneficio-etiqueta>
                         {{ pub.beneficio_20_etiqueta }}
                       </span>
                     {% endif %}

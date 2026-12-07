@@ -6,7 +6,11 @@
       data-beneficios-modal-cerrar aria-label="Cerrar promociones"></button>
     <section class="beneficios-20-publico-modal__panel" tabindex="-1">
       <header class="beneficios-20-publico-modal__cabecera">
-        <div><h2 id="beneficios-20-publico-titulo">Beneficio ClickLocal</h2><p>{{ nombre_beneficios or 'ClickLocal' }}</p></div>
+        <div>
+          <h2 id="beneficios-20-publico-titulo">Beneficio ClickLocal</h2>
+          <p data-beneficios-comercio>{{ ofertas_beneficios[0].comercio_nombre or nombre_beneficios or 'ClickLocal' }}</p>
+          <p data-beneficios-producto>{{ ofertas_beneficios[0].producto_nombre or '' }}</p>
+        </div>
         <button type="button" class="beneficios-20-publico-modal__cerrar"
           data-beneficios-modal-cerrar aria-label="Cerrar promociones">×</button>
       </header>
@@ -21,6 +25,8 @@
         {% for oferta in ofertas_beneficios %}
           <article class="beneficios-20-publico__tarjeta" data-beneficio
             data-beneficio-indice="{{ loop.index0 }}"
+            data-beneficio-comercio="{{ oferta.comercio_nombre or nombre_beneficios or 'ClickLocal' }}"
+            data-beneficio-producto="{{ oferta.producto_nombre or '' }}"
             data-vigente-hasta="{{ oferta.beneficio.vigente_hasta.isoformat() }}"
             data-zona-horaria="{{ oferta.beneficio.zona_horaria }}"
             {% if not loop.first %}hidden{% endif %}>
@@ -28,6 +34,13 @@
             {% set titulo_modal = oferta.titulo_visible | default(oferta.beneficio.titulo, true) %}
             <h2>{% if titulo_modal.startswith(oferta.etiqueta) %}{{ titulo_modal | replace(oferta.etiqueta, '', 1) | trim | replace('en ', '', 1) | trim }}{% else %}{{ titulo_modal }}{% endif %}</h2>
             {% if oferta.beneficio.detalle_promocion %}<p class="beneficios-20-publico__detalle">{{ oferta.beneficio.detalle_promocion }}</p>{% endif %}
+            {% if oferta.precio_original_mostrar and oferta.precio_final_mostrar %}
+              <div class="beneficios-20-publico__precios" aria-label="Precios del beneficio">
+                <del>{{ oferta.precio_original_mostrar }}</del>
+                <strong>{{ oferta.precio_final_mostrar }}</strong>
+                {% if oferta.ahorro_mostrar %}<span>Ahorrás {{ oferta.ahorro_mostrar }}</span>{% endif %}
+              </div>
+            {% endif %}
             <div class="beneficios-20-publico__informacion">
               <section class="beneficios-20-publico__bloque" aria-label="Condiciones de la promoción">
                 <h3>Condiciones de la promoción</h3>

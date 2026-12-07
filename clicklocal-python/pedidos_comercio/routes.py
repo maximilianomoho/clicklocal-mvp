@@ -31,6 +31,15 @@ from delivery_cache import (
     construir_identidad_cache,
     guardar_distancia_cache,
 )
+from beneficios.errors import ValidacionBeneficioError
+from beneficios.rules import desglosar_total_con_beneficio, esta_dentro_de_condiciones
+from beneficios.types import (
+    ConsultaBeneficios,
+    FormaPagoBeneficio,
+    ModalidadBeneficio,
+    ObjetivoBeneficio,
+    TipoObjetivo,
+)
 
 ESTADOS = ("nuevo", "aceptado", "preparando", "listo", "entregado", "cancelado")
 TRANSICIONES = {
@@ -534,6 +543,198 @@ def _calcular_envio(config, comercio_id, entrega, direccion, whatsapp, token=Non
     return Decimal(str(cotizacion["costo_envio"])), cotizacion["distancia_m"]
 
 
+def _cantidades_carrito(items_cliente):
+    if not isinstance(items_cliente, list) or not items_cliente or len(items_cliente) > 50:
+        raise ValueError("El carrito no es válido.")
+    cantidades = {}
+    for item in items_cliente:
+        item_id = _uuid(item.get("id") if isinstance(item, dict) else None)
+        cantidad_raw = item.get("cantidad") if isinstance(item, dict) else None
+        try:
+            cantidad = int(cantidad_raw)
+            valida = Decimal(str(cantidad_raw)) == cantidad and not isinstance(cantidad_raw, bool)
+        except (InvalidOperation, TypeError, ValueError):
+            valida = False
+            cantidad = 0
+        if not item_id or not valida or not 1 <= cantidad <= 99 or item_id in cantidades:
+            raise ValueError("La cantidad o producto no es válido.")
+        cantidades[item_id] = cantidad
+    return cantidades
+
+
+def _modalidad_beneficio(entrega):
+    return {
+        "delivery": ModalidadBeneficio.DELIVERY,
+        "retiro": ModalidadBeneficio.RETIRO,
+    }.get(entrega)
+
+
+def _calcular_productos_con_beneficios(
+    publicaciones,
+    cantidades,
+    comercio_id,
+    entrega,
+    servicio_beneficios,
+    pago,
+    instante=None,
+):
+    """Calcula una única promoción por publicación para cotizar y confirmar."""
+    instante = instante or datetime.now(timezone.utc)
+    modalidad = _modalidad_beneficio(entrega)
+    if modalidad is None:
+        raise ValueError("La forma de entrega no es válida.")
+
+    por_id = {str(publicacion.get("id")): publicacion for publicacion in publicaciones}
+    if set(por_id) != set(cantidades):
+        raise ValueError("Un producto no pertenece a este comercio.")
+    for item_id in cantidades:
+        publicacion = por_id[item_id]
+        if str(publicacion.get("comercio_id")) != comercio_id:
+            raise ValueError("Un producto no pertenece a este comercio.")
+        if publicacion.get("activa") is not True or publicacion.get("eliminada") is True:
+            raise ValueError("Un producto ya no está disponible.")
+        if _precio(publicacion.get("precio")) is None:
+            raise ValueError("Un producto no tiene precio válido.")
+
+    objetivos = tuple(
+        ObjetivoBeneficio(TipoObjetivo.PUBLICACION, item_id)
+        for item_id in cantidades
+    )
+    vigentes = servicio_beneficios.consultar_vigentes(
+        ConsultaBeneficios(objetivos, instante)
+    )
+    promociones_por_publicacion = {}
+    for beneficio in vigentes:
+        if (
+            beneficio.comercio_id != comercio_id
+            or beneficio.objetivo.tipo is not TipoObjetivo.PUBLICACION
+            or beneficio.objetivo.id not in cantidades
+            or modalidad not in beneficio.modalidades
+            or not esta_dentro_de_condiciones(beneficio, instante)
+        ):
+            continue
+        promociones_por_publicacion.setdefault(
+            beneficio.objetivo.id, []
+        ).append(beneficio)
+
+    if any(len(promociones) > 1 for promociones in promociones_por_publicacion.values()):
+        raise ValidacionBeneficioError(
+            "Hay más de una promoción vigente para el mismo producto."
+        )
+
+    detalle = []
+    subtotal_original = Decimal("0.00")
+    descuento_total = Decimal("0.00")
+    subtotal_final = Decimal("0.00")
+    for item_id, cantidad in cantidades.items():
+        publicacion = por_id[item_id]
+        if str(publicacion.get("comercio_id")) != comercio_id:
+            raise ValueError("Un producto no pertenece a este comercio.")
+        if publicacion.get("activa") is not True or publicacion.get("eliminada") is True:
+            raise ValueError("Un producto ya no está disponible.")
+        precio = _precio(publicacion.get("precio"))
+        if precio is None:
+            raise ValueError("Un producto no tiene precio válido.")
+
+        promociones = promociones_por_publicacion.get(item_id, ())
+        beneficio = promociones[0] if promociones else None
+        if beneficio is not None:
+            try:
+                forma_pago = FormaPagoBeneficio(pago)
+            except ValueError:
+                forma_pago = None
+            if forma_pago not in beneficio.formas_pago:
+                raise ValidacionBeneficioError(
+                    "La promoción no corresponde a la forma de pago seleccionada."
+                )
+        if beneficio is not None:
+            desglose = desglosar_total_con_beneficio(precio, cantidad, beneficio)
+            importe_original = desglose.importe_original
+            descuento = desglose.descuento
+            importe_final = desglose.importe_final
+        else:
+            importe_original = precio * cantidad
+            descuento = Decimal("0.00")
+            importe_final = importe_original
+
+        subtotal_original += importe_original
+        descuento_total += descuento
+        subtotal_final += importe_final
+        detalle.append({
+            "publicacion_id": item_id,
+            "nombre_snapshot": str(publicacion.get("nombre") or "Producto"),
+            # El snapshot unitario debe representar el precio final para que
+            # coincida con subtotal = precio_unitario_snapshot * cantidad.
+            # El precio original y el ahorro se conservan en el desglose.
+            "precio_unitario_snapshot": float(importe_final / cantidad),
+            "cantidad": cantidad,
+            "subtotal": float(importe_final),
+            "subtotal_original": float(importe_original),
+            "descuento": float(descuento),
+            "beneficio_id": beneficio.id if beneficio is not None else None,
+        })
+    return {
+        "items": detalle,
+        "subtotal_original": subtotal_original,
+        "descuento": descuento_total,
+        "subtotal": subtotal_final,
+    }
+
+
+def _servicio_beneficios_publico():
+    servicio = current_app.extensions.get("servicio_beneficios")
+    if servicio is None:
+        raise RuntimeError("Beneficios no está configurado")
+    return servicio
+
+
+@pedidos_comercio_bp.post("/comercio/<comercio_id>/carrito/cotizar")
+def cotizar_carrito_publico(comercio_id):
+    comercio_id = _uuid(comercio_id)
+    if not comercio_id or not modulo_activo(comercio_id, "carrito"):
+        return jsonify(ok=False, error="Carrito no disponible."), 404
+    datos = request.get_json(silent=True) or {}
+    entrega = str(datos.get("entrega") or "").strip().lower()
+    pago = str(datos.get("pago") or "efectivo").strip().lower()
+    try:
+        cantidades = _cantidades_carrito(datos.get("items"))
+        config = _configuracion(comercio_id)
+        if entrega == "retiro" and not config.get("acepta_retiro"):
+            raise ValueError("Este comercio no ofrece retiro.")
+        if entrega == "delivery" and not config.get("acepta_delivery"):
+            raise ValueError("Este comercio no ofrece delivery.")
+        publicaciones = (
+            supabase_admin.table("publicaciones")
+            .select("id,comercio_id,nombre,precio,activa,eliminada")
+            .eq("comercio_id", comercio_id)
+            .in_("id", list(cantidades))
+            .execute().data or []
+        )
+        calculo = _calcular_productos_con_beneficios(
+            publicaciones,
+            cantidades,
+            comercio_id,
+            entrega,
+            _servicio_beneficios_publico(),
+            pago,
+        )
+    except (ValueError, ValidacionBeneficioError) as error:
+        return jsonify(ok=False, error=str(error)), 400
+    except Exception as error:
+        current_app.logger.warning(
+            "No se pudo cotizar Beneficios para el carrito: %s",
+            type(error).__name__,
+        )
+        return jsonify(ok=False, error="No pudimos actualizar los precios."), 503
+    return jsonify(
+        ok=True,
+        items=calculo["items"],
+        subtotal_original=float(calculo["subtotal_original"]),
+        descuento=float(calculo["descuento"]),
+        subtotal=float(calculo["subtotal"]),
+    )
+
+
 def confirmar_publico(comercio_id, db=None, modulo_checker=None):
     db = db or supabase_admin
     modulo_checker = modulo_checker or modulo_activo
@@ -565,21 +766,10 @@ def confirmar_publico(comercio_id, db=None, modulo_checker=None):
         return jsonify(ok=False, error="Ingresá tu apellido."), 400
     if not telefono or len("".join(c for c in telefono_raw if c.isdigit())) < 10:
         return jsonify(ok=False, error="Ingresá un WhatsApp válido con característica."), 400
-    if not isinstance(items_cliente, list) or not items_cliente or len(items_cliente) > 50:
-        return jsonify(ok=False, error="El carrito no es válido."), 400
-    cantidades = {}
-    for item in items_cliente:
-        item_id = _uuid(item.get("id") if isinstance(item, dict) else None)
-        cantidad_raw = item.get("cantidad") if isinstance(item, dict) else None
-        try:
-            cantidad = int(cantidad_raw)
-            valida = Decimal(str(cantidad_raw)) == cantidad and not isinstance(cantidad_raw, bool)
-        except (InvalidOperation, TypeError, ValueError):
-            valida = False
-            cantidad = 0
-        if not item_id or not valida or not 1 <= cantidad <= 99 or item_id in cantidades:
-            return jsonify(ok=False, error="La cantidad o producto no es válido."), 400
-        cantidades[item_id] = cantidad
+    try:
+        cantidades = _cantidades_carrito(items_cliente)
+    except ValueError as error:
+        return jsonify(ok=False, error=str(error)), 400
     try:
         comercio_rows = (db.table("comercios").select("id,nombre_negocio,whatsapp,activo")
             .eq("id", comercio_id).eq("activo", True).limit(1).execute().data or [])
@@ -593,25 +783,29 @@ def confirmar_publico(comercio_id, db=None, modulo_checker=None):
     except Exception as error:
         print("ERROR VALIDANDO PEDIDO COMERCIO:", error, flush=True)
         return jsonify(ok=False, error="No pudimos validar el pedido."), 500
-    por_id = {str(p.get("id")): p for p in publicaciones}
-    if set(por_id) != set(cantidades):
-        return jsonify(ok=False, error="Un producto no pertenece a este comercio."), 400
-    detalle, subtotal = [], Decimal("0.00")
-    for item_id, cantidad in cantidades.items():
-        pub = por_id[item_id]
-        if str(pub.get("comercio_id")) != comercio_id:
-            return jsonify(ok=False, error="Un producto no pertenece a este comercio."), 400
-        if pub.get("activa") is not True or pub.get("eliminada") is True:
-            return jsonify(ok=False, error="Un producto ya no está disponible."), 400
-        precio = _precio(pub.get("precio"))
-        if precio is None:
-            return jsonify(ok=False, error="Un producto no tiene precio válido."), 400
-        item_subtotal = precio * cantidad
-        subtotal += item_subtotal
-        detalle.append({"publicacion_id": item_id, "nombre_snapshot": str(pub.get("nombre") or "Producto"),
-            "precio_unitario_snapshot": float(precio), "cantidad": cantidad, "subtotal": float(item_subtotal)})
+    try:
+        calculo = _calcular_productos_con_beneficios(
+            publicaciones,
+            cantidades,
+            comercio_id,
+            entrega,
+            _servicio_beneficios_publico(),
+            pago,
+        )
+    except (ValueError, ValidacionBeneficioError) as error:
+        return jsonify(ok=False, error=str(error)), 400
+    except Exception as error:
+        current_app.logger.warning(
+            "No se pudo validar Beneficios al confirmar el carrito: %s",
+            type(error).__name__,
+        )
+        return jsonify(ok=False, error="No pudimos validar los precios del carrito."), 503
+    detalle = calculo["items"]
+    subtotal_original = calculo["subtotal_original"]
+    descuento_beneficios = calculo["descuento"]
+    subtotal = calculo["subtotal"]
     minimo = _dinero(config.get("pedido_minimo"), permite_none=True)
-    if entrega == "delivery" and minimo is not None and subtotal < minimo:
+    if entrega == "delivery" and minimo is not None and subtotal_original < minimo:
         return jsonify(ok=False, error=f"El pedido mínimo es {_formatear(minimo)}."), 400
     if pago == "efectivo" and not config.get("acepta_efectivo"):
         return jsonify(ok=False, error="Este comercio no acepta efectivo."), 400
@@ -639,7 +833,14 @@ def confirmar_publico(comercio_id, db=None, modulo_checker=None):
     pedido_db["idempotency_key"] = idempotency_key
     pedido_db["idempotency_fingerprint"] = _fingerprint_pedido(pedido_db, detalle)
     try:
-        creado_raw = db.rpc("crear_pedido_clicklocal", {"p_pedido": pedido_db, "p_items": detalle}).execute().data
+        detalle_db = [{
+            clave: item[clave]
+            for clave in (
+                "publicacion_id", "nombre_snapshot", "precio_unitario_snapshot",
+                "cantidad", "subtotal",
+            )
+        } for item in detalle]
+        creado_raw = db.rpc("crear_pedido_clicklocal", {"p_pedido": pedido_db, "p_items": detalle_db}).execute().data
         creado = creado_raw[0] if isinstance(creado_raw, list) else creado_raw
         if not creado or not creado.get("id"):
             raise RuntimeError("La base no devolvió el pedido creado")
@@ -647,9 +848,16 @@ def confirmar_publico(comercio_id, db=None, modulo_checker=None):
         print("ERROR GUARDANDO PEDIDO COMERCIO:", error, flush=True)
         return jsonify(ok=False, error="No pudimos guardar el pedido."), 500
     numero_pedido = creado.get("numero")
-    lineas = [f"Pedido ClickLocal #{numero_pedido}", "", *base, "",
+    lineas = [f"Pedido ClickLocal #{numero_pedido}", "", *base, ""]
+    if descuento_beneficios > 0:
+        lineas.extend([
+            "Productos sin descuento: " + _formatear(subtotal_original),
+            "Beneficios ClickLocal: -" + _formatear(descuento_beneficios),
+        ])
+    lineas.extend([
         "Subtotal: " + _formatear(subtotal), "Envío: " + _formatear(costo_envio),
         "TOTAL: " + _formatear(total), "", "Entrega: " + entrega.capitalize()]
+    )
     if entrega == "delivery":
         lineas.append("Dirección: " + domicilio)
         if referencia: lineas.append("Referencia: " + referencia)
@@ -666,8 +874,11 @@ def confirmar_publico(comercio_id, db=None, modulo_checker=None):
     whatsapp_url = construir_url_whatsapp(comercio.get("whatsapp"), texto)
     if not whatsapp_url:
         return jsonify(ok=True, pedido_id=creado["id"], numero=numero_pedido, total=float(total),
-            whatsapp_url=None, aviso="Pedido guardado; el comercio no tiene WhatsApp válido."), 200
+            subtotal_original=float(subtotal_original), descuento=float(descuento_beneficios),
+            subtotal=float(subtotal), costo_envio=float(costo_envio), whatsapp_url=None,
+            aviso="Pedido guardado; el comercio no tiene WhatsApp válido."), 200
     return jsonify(ok=True, pedido_id=creado["id"], numero=numero_pedido, total=float(total),
+        subtotal_original=float(subtotal_original), descuento=float(descuento_beneficios),
         subtotal=float(subtotal), costo_envio=float(costo_envio), whatsapp_url=whatsapp_url)
 
 
