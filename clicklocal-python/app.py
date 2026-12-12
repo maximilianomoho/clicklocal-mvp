@@ -999,7 +999,7 @@ def analytics_whatsapp(comercio_id):
 
 ORIGENES_TIENDA_EXTERNA = {
     "galeria_gastronomica", "detalle_publicacion",
-    "carrusel_ofertas", "modal_publico",
+    "carrusel_ofertas", "galeria_comercial_general", "modal_publico",
 }
 
 
@@ -2208,7 +2208,7 @@ def inicio():
         comercios_res = (
             supabase_admin
             .table("comercios")
-            .select("id,nombre_negocio,direccion,direccion_mostrar,venta_online,ciudad,categoria,logo_url,whatsapp,activo,plan")
+            .select("id,nombre_negocio,direccion,direccion_mostrar,venta_online,ciudad,categoria,logo_url,whatsapp,activo,plan,tienda_externa_habilitada,tienda_externa_url")
             .in_("id", list(set(comercio_ids)))
             .execute()
         )
@@ -3287,15 +3287,13 @@ def inicio():
                 continue
 
             comercio_datos = item.get("comercio")
-
-            if isinstance(comercio_datos, dict):
-                comercio_dict = comercio_datos
-                comercio_texto = ""
-            else:
-                comercio_dict = {}
-                comercio_texto = str(
-                    comercio_datos or ""
-                ).strip()
+            comercio_dict = comercios_por_id.get(comercio_id) or (
+                comercio_datos if isinstance(comercio_datos, dict) else {}
+            )
+            comercio_texto = (
+                "" if isinstance(comercio_datos, dict)
+                else str(comercio_datos or "").strip()
+            )
 
             nombre_negocio = str(
                 item.get("nombre_negocio")
@@ -3335,6 +3333,16 @@ def inicio():
                 for palabra in palabras_nombre[:2]
             ) or "CL"
 
+            tienda_externa_disponible = False
+            if comercio_dict.get("tienda_externa_habilitada"):
+                try:
+                    normalizar_enlace_externo(
+                        comercio_dict.get("tienda_externa_url")
+                    )
+                    tienda_externa_disponible = True
+                except EnlaceExternoInvalido:
+                    pass
+
             if comercio_id not in candidatos_por_comercio:
                 candidatos_por_comercio[comercio_id] = {
                     "id": comercio_id,
@@ -3343,6 +3351,15 @@ def inicio():
                     "imagen_url": imagen_mostrar,
                     "logo_url": logo_url,
                     "iniciales": iniciales,
+                    "tienda_externa_disponible": tienda_externa_disponible,
+                    "destino_publico_url": url_for(
+                        "redirigir_tienda_externa",
+                        comercio_id=comercio_id,
+                        origen="galeria_comercial_general",
+                    ) if tienda_externa_disponible else url_for(
+                        "perfil_comercio",
+                        comercio_id=comercio_id,
+                    ),
                     "perfil_url": url_for(
                         "perfil_comercio",
                         comercio_id=comercio_id,

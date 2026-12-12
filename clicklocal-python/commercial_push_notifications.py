@@ -40,7 +40,7 @@ class _SesionPushSinRedirecciones(requests.Session):
 
 
 def comercial_webpush_habilitado():
-    valor = os.getenv("CLICKLOCAL_COMMERCIAL_WEBPUSH_ENABLED", "0")
+    valor = os.getenv("CLICKLOCAL_COMMERCIAL_WEBPUSH_ENABLED", "1")
     return str(valor).strip().lower() in {"1", "true", "yes", "on"} and all(
         configuracion_vapid().values()
     )

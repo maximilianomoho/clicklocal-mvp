@@ -1842,6 +1842,7 @@
               class="comercio-card"
               data-gastro-search="{{ comercio.busqueda_texto | e }}"
               href="{{ comercio.destino_publico_url }}"
+              {% if comercio.tienda_externa_disponible %}target="_blank" rel="noopener noreferrer"{% endif %}
             >
 
               <div class="comercio-foto">

@@ -4114,9 +4114,10 @@ html {
       <article class="comercio-descubrir-b1-card">
 
         <a
-          href="{{ comercio_descubrir.perfil_url }}"
+          href="{{ comercio_descubrir.destino_publico_url }}"
           class="comercio-descubrir-b1-imagen-enlace"
           aria-label="Ver {{ comercio_descubrir.nombre_negocio }}"
+          {% if comercio_descubrir.tienda_externa_disponible %}target="_blank" rel="noopener noreferrer"{% endif %}
         >
           <img
             src="{{ comercio_descubrir.imagen_url }}"
@@ -4152,8 +4153,9 @@ html {
           </h3>
 
           <a
-            href="{{ comercio_descubrir.perfil_url }}"
+            href="{{ comercio_descubrir.destino_publico_url }}"
             class="comercio-descubrir-b1-boton"
+            {% if comercio_descubrir.tienda_externa_disponible %}target="_blank" rel="noopener noreferrer"{% endif %}
           >
             Ver comercio
             <span aria-hidden="true">→</span>

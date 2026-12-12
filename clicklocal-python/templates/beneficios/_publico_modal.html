@@ -78,7 +78,7 @@
               <button type="button" class="beneficios-20-publico__cancelar"
                 data-beneficios-modal-cerrar>Cancelar</button>
               <a class="beneficios-20-publico__ver-comercio"
-                href="{{ oferta.destino_comercio_url }}">Ver comercio</a>
+                href="{{ oferta.destino_comercio_url }}"{% if oferta.beneficio.oferta_externa %} target="_blank" rel="noopener noreferrer"{% endif %}>Ver comercio</a>
               {% set modalidades = oferta.beneficio.modalidades | map(attribute='value') | list %}
               {% if 'delivery' in modalidades or 'retiro' in modalidades %}
                 <a class="beneficios-20-publico__whatsapp"
