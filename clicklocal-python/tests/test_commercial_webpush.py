@@ -92,10 +92,11 @@ def test_subscription_validation_rejects_non_https():
     assert commercial._validar_suscripcion_comercial(VALID) is not None
 
 
-def test_message_contains_daily_counter():
+def test_message_omits_daily_counter():
     message = commercial.mensaje_apertura_externa(7)
     assert message["title"] == "¡ClickLocal te acercó un cliente!"
-    assert "Hoy: 7 aperturas." in message["body"]
+    assert message["body"] == "Un usuario acaba de ingresar a tu tienda online."
+    assert "Hoy:" not in message["body"]
 
 
 def test_pem_vapid_key_is_converted_for_installed_pywebpush():

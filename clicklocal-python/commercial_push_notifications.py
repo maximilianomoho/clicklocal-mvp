@@ -47,14 +47,11 @@ def comercial_webpush_habilitado():
 
 
 def mensaje_apertura_externa(aperturas_hoy):
-    mensaje = {
+    return {
         "title": "¡ClickLocal te acercó un cliente!",
         "body": "Un usuario acaba de ingresar a tu tienda online.",
         "url": "/panel#notificaciones-comerciales",
     }
-    if aperturas_hoy is not None:
-        mensaje["body"] += f"\nHoy: {int(aperturas_hoy)} aperturas."
-    return mensaje
 
 
 def _clave_privada_compatible(config):
