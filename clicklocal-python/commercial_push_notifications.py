@@ -47,14 +47,14 @@ def comercial_webpush_habilitado():
 
 
 def mensaje_apertura_externa(aperturas_hoy):
-    return {
+    mensaje = {
         "title": "¡ClickLocal te acercó un cliente!",
-        "body": (
-            "Un usuario acaba de ingresar a tu tienda online.\n"
-            f"Hoy: {int(aperturas_hoy)} aperturas."
-        ),
+        "body": "Un usuario acaba de ingresar a tu tienda online.",
         "url": "/panel#notificaciones-comerciales",
     }
+    if aperturas_hoy is not None:
+        mensaje["body"] += f"\nHoy: {int(aperturas_hoy)} aperturas."
+    return mensaje
 
 
 def _clave_privada_compatible(config):
@@ -146,22 +146,30 @@ def _aperturas_hoy(supabase, comercio_id, ahora=None):
     fin_local = inicio_local + timedelta(days=1)
     inicio = inicio_local.astimezone(timezone.utc)
     fin = fin_local.astimezone(timezone.utc)
-    respuesta = (
-        supabase.table("eventos_analytics")
-        .select("id", count="exact", head=True)
-        .eq("tipo_evento", "click_tienda_externa")
-        .eq("comercio_id", str(comercio_id))
-        .gte("created_at", inicio.isoformat())
-        .lt("created_at", fin.isoformat())
-        .execute()
-    )
-    return int(respuesta.count or 0)
+    try:
+        respuesta = (
+            supabase.table("eventos_analytics")
+            .select("id", count="exact")
+            .eq("tipo_evento", "click_tienda_externa")
+            .eq("comercio_id", str(comercio_id))
+            .gte("created_at", inicio.isoformat())
+            .lt("created_at", fin.isoformat())
+            .execute()
+        )
+        total = getattr(respuesta, "count", None)
+        if isinstance(total, int):
+            return total
+        return len(respuesta.data or [])
+    except Exception as error:
+        _LOGGER.warning(
+            "No se pudo contar aperturas comerciales: comercio=%s tipo=%s",
+            comercio_id,
+            type(error).__name__,
+        )
+        return None
 
 
 def notificar_apertura_tienda_externa(supabase, comercio_id, actor_id=None, ahora=None):
-    if not comercial_webpush_habilitado():
-        return {"estado": "deshabilitado", "enviadas": 0}
-
     ahora = ahora or datetime.now(timezone.utc)
     dedupe_key = _clave_deduplicacion(comercio_id, actor_id, ahora)
     try:
@@ -175,6 +183,13 @@ def notificar_apertura_tienda_externa(supabase, comercio_id, actor_id=None, ahor
         return {"estado": "duplicado_o_no_registrado", "enviadas": 0}
 
     aperturas = _aperturas_hoy(supabase, comercio_id, ahora)
+    if not comercial_webpush_habilitado():
+        return {
+            "estado": "deshabilitado",
+            "enviadas": 0,
+            "aperturas_hoy": aperturas,
+        }
+
     suscripciones = (
         supabase.table(TABLA_SUSCRIPCIONES_COMERCIO)
         .select("id,endpoint,p256dh,auth")
@@ -227,8 +242,6 @@ def notificar_apertura_tienda_externa(supabase, comercio_id, actor_id=None, ahor
 
 def programar_apertura_tienda_externa(supabase, comercio_id, actor_id=None):
     """Programa el aviso y devuelve inmediatamente sin bloquear la redirección."""
-    if not comercial_webpush_habilitado():
-        return {"estado": "deshabilitado", "enviadas": 0}
     if not _ENVIO_SEMAFORO.acquire(blocking=False):
         return {"estado": "ocupado", "enviadas": 0}
 

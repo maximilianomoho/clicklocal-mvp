@@ -48,7 +48,10 @@ class FakeQuery:
             self.database.event_keys.add(key)
         if self.table == "eventos_analytics":
             commerce = dict(self.filters).get("comercio_id")
-            return SimpleNamespace(data=[], count={"commerce-a": 2, "commerce-b": 1}.get(commerce, 0))
+            cantidad = {"commerce-a": 2, "commerce-b": 1}.get(commerce, 0)
+            return SimpleNamespace(
+                data=[{"id": f"analytics-{commerce}-{i}"} for i in range(cantidad)]
+            )
         if self.table == commercial.TABLA_SUSCRIPCIONES_COMERCIO:
             commerce = dict(self.filters).get("comercio_id")
             active = dict(self.filters).get("activo")
@@ -153,3 +156,94 @@ def test_deactivation_is_scoped_to_commerce():
     commercial.desactivar_suscripcion_comercial(database, "commerce-a", VALID["endpoint"])
     assert database.subscriptions[0]["activo"] is False
     assert database.subscriptions[1]["activo"] is True
+
+
+def test_first_opening_includes_the_current_analytics_record(monkeypatch):
+    monkeypatch.setenv("CLICKLOCAL_COMMERCIAL_WEBPUSH_ENABLED", "1")
+    monkeypatch.setattr(commercial, "configuracion_vapid", lambda: {
+        "public_key": "public", "private_key": "private", "subject": "mailto:test@example.test",
+    })
+    monkeypatch.setitem(sys.modules, "pywebpush", SimpleNamespace(webpush=lambda **_kwargs: None))
+    resultado = commercial.notificar_apertura_tienda_externa(
+        FakeDatabase(), "commerce-a", "visitor-current"
+    )
+    assert resultado["aperturas_hoy"] == 2
+
+
+def test_successive_openings_are_isolated_by_commerce_and_deduplicated(monkeypatch):
+    monkeypatch.setenv("CLICKLOCAL_COMMERCIAL_WEBPUSH_ENABLED", "1")
+    monkeypatch.setattr(commercial, "configuracion_vapid", lambda: {
+        "public_key": "public", "private_key": "private", "subject": "mailto:test@example.test",
+    })
+    monkeypatch.setitem(sys.modules, "pywebpush", SimpleNamespace(webpush=lambda **_kwargs: None))
+    database = FakeDatabase()
+    first = commercial.notificar_apertura_tienda_externa(database, "commerce-a", "visitor-a")
+    duplicate = commercial.notificar_apertura_tienda_externa(database, "commerce-a", "visitor-a")
+    other = commercial.notificar_apertura_tienda_externa(database, "commerce-b", "visitor-b")
+    assert first["aperturas_hoy"] == 2
+    assert duplicate["estado"] == "duplicado_o_no_registrado"
+    assert other["aperturas_hoy"] == 1
+
+
+def test_count_uses_argentina_midnight_window():
+    from datetime import datetime, timezone
+
+    class Query:
+        def __init__(self):
+            self.filters = {}
+
+        def select(self, *_args, **_kwargs): return self
+        def eq(self, field, value): self.filters[field] = value; return self
+        def gte(self, field, value): self.filters[f"{field}__gte"] = value; return self
+        def lt(self, field, value): self.filters[f"{field}__lt"] = value; return self
+        def execute(self): return SimpleNamespace(data=[{"id": "a"}, {"id": "b"}])
+
+    class Database:
+        def __init__(self): self.query = Query()
+        def table(self, _name): return self.query
+
+    database = Database()
+    cantidad = commercial._aperturas_hoy(
+        database, "commerce-a", datetime(2026, 12, 12, 2, 30, tzinfo=timezone.utc)
+    )
+    assert cantidad == 2
+    assert database.query.filters["created_at__gte"] == "2026-12-11T03:00:00+00:00"
+    assert database.query.filters["created_at__lt"] == "2026-12-12T03:00:00+00:00"
+
+
+def test_disabled_notifications_still_record_and_count():
+    database = FakeDatabase()
+    resultado = commercial.notificar_apertura_tienda_externa(
+        database, "commerce-a", "visitor-disabled"
+    )
+    assert resultado["estado"] == "deshabilitado"
+    assert resultado["aperturas_hoy"] == 2
+    assert len(database.event_keys) == 1
+
+
+def test_failed_count_does_not_render_a_false_zero():
+    class BrokenDatabase:
+        def table(self, table):
+            if table == commercial.TABLA_EVENTOS_COMERCIO:
+                return FakeQuery(FakeDatabase(), table)
+            raise RuntimeError("analytics unavailable")
+
+    assert commercial.mensaje_apertura_externa(None)["body"] == (
+        "Un usuario acaba de ingresar a tu tienda online."
+    )
+    assert commercial._aperturas_hoy(BrokenDatabase(), "commerce-a") is None
+
+
+def test_count_uses_exact_total_beyond_supabase_page_size():
+    class Query:
+        def select(self, *_args, **_kwargs): return self
+        def eq(self, *_args): return self
+        def gte(self, *_args): return self
+        def lt(self, *_args): return self
+        def execute(self):
+            return SimpleNamespace(data=[{"id": str(i)} for i in range(1000)], count=1001)
+
+    class Database:
+        def table(self, _name): return Query()
+
+    assert commercial._aperturas_hoy(Database(), "commerce-a") == 1001
