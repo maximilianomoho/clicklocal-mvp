@@ -23,7 +23,7 @@ self.addEventListener("push", (event) => {
     body: payload.body || "Tenés una nueva notificación.",
     icon: "/static/icons/icon-192.png",
     badge: "/static/icons/icon-192.png",
-    data: { url: "/admin" },
+    data: { url: payload.url || "/admin" },
   };
 
   event.waitUntil(self.registration.showNotification(title, options));
@@ -31,18 +31,27 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const adminUrl = new URL("/admin", self.location.origin).href;
+  const targetUrl = new URL(
+    (event.notification.data && event.notification.data.url) || "/admin",
+    self.location.origin
+  ).href;
 
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true })
       .then((clientes) => {
-        const clienteAdmin = clientes.find((cliente) => {
-          return new URL(cliente.url).origin === self.location.origin;
+        const destinoAdmin = new URL(targetUrl).pathname.startsWith("/admin");
+        const clienteObjetivo = clientes.find((cliente) => {
+          const ruta = new URL(cliente.url).pathname;
+          return new URL(cliente.url).origin === self.location.origin && (
+            destinoAdmin ? ruta.startsWith("/admin") : (
+              ruta.startsWith("/panel") || ruta.startsWith("/gastronomia/panel")
+            )
+          );
         });
-        if (clienteAdmin) {
-          return clienteAdmin.focus().then(() => clienteAdmin.navigate(adminUrl));
+        if (clienteObjetivo) {
+          return clienteObjetivo.focus().then(() => clienteObjetivo.navigate(targetUrl));
         }
-        return self.clients.openWindow(adminUrl);
+        return self.clients.openWindow(targetUrl);
       })
   );
 });

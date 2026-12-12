@@ -57,6 +57,12 @@ from push_notifications import (
     configuracion_vapid,
     webpush_disponible,
 )
+from commercial_push_notifications import (
+    comercial_webpush_habilitado,
+    desactivar_suscripcion_comercial,
+    guardar_suscripcion_comercial,
+    programar_apertura_tienda_externa,
+)
 from psycopg import connect as conectar_postgresql
 from beneficios.config import ConfiguracionBeneficios
 from beneficios.repository import RepositorioBeneficiosPostgresql
@@ -211,6 +217,15 @@ app.register_blueprint(juegos_bp)
 app.register_blueprint(turnos_bp)
 app.register_blueprint(contenido_bp)
 app.register_blueprint(pedidos_comercio_bp)
+
+
+@app.context_processor
+def contexto_notificaciones_comerciales():
+    config = configuracion_vapid()
+    return {
+        "commercial_webpush_enabled": comercial_webpush_habilitado(),
+        "commercial_webpush_public_key": config["public_key"],
+    }
 
 
 # Clave temporal para session en desarrollo local
@@ -1015,6 +1030,12 @@ def redirigir_tienda_externa(comercio_id):
             )
         except Exception as error_metricas:
             print("ERROR metricas tienda externa:", type(error_metricas), error_metricas, flush=True)
+        try:
+            contexto = analytics_contexto_actual()
+            actor_id = contexto.get("visitante_id") or contexto.get("sesion_id") or request.remote_addr
+            programar_apertura_tienda_externa(supabase_admin, comercio_id, actor_id=actor_id)
+        except Exception as error_push:
+            print("AVISO Web Push comercial omitido:", type(error_push).__name__, error_push, flush=True)
         return redirect(destino)
     except Exception as error:
         print("ERROR redirigir_tienda_externa:", type(error), error, flush=True)
@@ -5556,6 +5577,54 @@ def guardar_tienda_externa():
         session["comercio"] = comercio_sesion
         session.modified = True
     return redirect(url_for(destino, tienda_externa_ok="1") + "#tienda-online")
+
+
+@app.post("/panel/notificaciones/comerciales/suscribir")
+def comercio_push_suscribir():
+    if not comercial_webpush_habilitado():
+        return jsonify({"ok": False, "error": "Notificaciones no habilitadas."}), 503
+    try:
+        comercio = _comercio_configuracion_externa_actual()
+    except Exception:
+        comercio = None
+    if not comercio:
+        return jsonify({"ok": False, "error": "Sesión comercial inválida."}), 401
+    csrf_esperado = str(session.get("csrf_beneficios") or "")
+    datos = request.get_json(silent=True) or {}
+    csrf_recibido = str(request.headers.get("X-CSRFToken") or datos.get("csrf_token") or "")
+    if not csrf_esperado or not secrets.compare_digest(csrf_esperado, csrf_recibido):
+        return jsonify({"ok": False, "error": "Solicitud inválida."}), 403
+    try:
+        guardar_suscripcion_comercial(supabase_admin, comercio["id"], datos)
+    except ValueError:
+        return jsonify({"ok": False, "error": "Suscripción inválida."}), 400
+    except Exception as error:
+        print("ERROR GUARDANDO WEB PUSH COMERCIAL:", type(error).__name__, error, flush=True)
+        return jsonify({"ok": False, "error": "No se pudo guardar la suscripción."}), 500
+    return jsonify({"ok": True})
+
+
+@app.post("/panel/notificaciones/comerciales/desuscribir")
+def comercio_push_desuscribir():
+    try:
+        comercio = _comercio_configuracion_externa_actual()
+    except Exception:
+        comercio = None
+    if not comercio:
+        return jsonify({"ok": False, "error": "Sesión comercial inválida."}), 401
+    csrf_esperado = str(session.get("csrf_beneficios") or "")
+    datos = request.get_json(silent=True) or {}
+    csrf_recibido = str(request.headers.get("X-CSRFToken") or datos.get("csrf_token") or "")
+    if not csrf_esperado or not secrets.compare_digest(csrf_esperado, csrf_recibido):
+        return jsonify({"ok": False, "error": "Solicitud inválida."}), 403
+    try:
+        desactivar_suscripcion_comercial(supabase_admin, comercio["id"], datos.get("endpoint"))
+    except ValueError:
+        return jsonify({"ok": False, "error": "Endpoint inválido."}), 400
+    except Exception as error:
+        print("ERROR DESACTIVANDO WEB PUSH COMERCIAL:", type(error).__name__, error, flush=True)
+        return jsonify({"ok": False, "error": "No se pudo desactivar la suscripción."}), 500
+    return jsonify({"ok": True})
 
 
 @app.route("/panel", methods=["GET", "POST"])

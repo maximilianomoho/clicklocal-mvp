@@ -1,0 +1,15 @@
+{% if commercial_webpush_enabled %}
+<section id="notificaciones-comerciales" data-commercial-push
+  data-commerce-id="{{ comercio.id }}"
+  data-public-key="{{ commercial_webpush_public_key }}"
+  data-csrf="{{ csrf_beneficios }}"
+  data-subscribe-url="{{ url_for('comercio_push_suscribir') }}"
+  data-unsubscribe-url="{{ url_for('comercio_push_desuscribir') }}"
+  style="margin-top:24px;padding:18px;border:1px solid #e5e7eb;border-radius:14px;">
+  <h2 style="margin-top:0;">Notificaciones de tu comercio</h2>
+  <label><input type="checkbox" data-commercial-push-toggle>
+    Avisarme cuando alguien ingrese a mi tienda online</label>
+  <p data-commercial-push-status style="margin-bottom:0;">Podés activar o desactivar este dispositivo.</p>
+</section>
+<script src="{{ url_for('static', filename='commercial_push.js') }}" defer></script>
+{% endif %}
